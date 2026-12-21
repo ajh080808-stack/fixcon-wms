@@ -6,7 +6,9 @@
    - 시작 칸(빈 칸 이어찍기), 0.2mm 위치 미세 보정(규격별 localStorage 기억),
      품목 경계 구분 라벨 옵션(SKU 가 바뀌는 첫 칸에 이름표 한 칸).
    - 12×12mm 칸은 기본이 QR(2D). 열전사 롤은 Code128 + 글자 병행 가능.
-   - [인쇄 완료 확인] 은 호출자(onConfirm)가 fc_label_batch_confirm 등을 호출해 처리한다. */
+    - [인쇄 완료 확인] 은 호출자(onConfirm)가 fc_label_batch_confirm 등을 호출해 처리한다.
+   - preview: true 로 열면 샘플 고유번호로 도면·칸 선택만 보여 준다(기록·확인 버튼 없음).
+     닫을 때 onClose({ preset, startSlot, format, preview }) 로 고른 값을 돌려준다. */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PX_PER_MM = 96 / 25.4;
@@ -213,15 +215,17 @@ export function createLabelPrinter(deps) {
     const presetOpts = LABEL_PRESETS.map((p) => '<option value="' + p.id + '">' + esc(p.label) + '</option>').join('');
     root.innerHTML =
       '<div class="lv-bar">' +
-        '<div class="lv-head"><b>' + esc(opt.title || '고유번호 라벨') + '</b><span class="lv-count" id="lvCount"></span></div>' +
+        '<div class="lv-head"><b>' + esc(opt.title || '고유번호 라벨') + '</b><span class="lv-count" id="lvCount"></span>' +
+          (opt.preview ? '<span class="lv-preview-tag">도면 미리보기 · 기록 안 됨</span>' : '') + '</div>' +
         '<div class="lv-actions">' +
           (opt.onConfirm ? '<button class="btn primary" type="button" id="lvConfirm">' + esc(opt.confirmText || '인쇄 완료 확인') + '</button>' : '') +
-          '<button class="btn" type="button" id="lvPrint">인쇄 / PDF</button>' +
+          '<button class="btn" type="button" id="lvPrint">' + (opt.preview ? '테스트 인쇄 / PDF' : '인쇄 / PDF') + '</button>' +
           '<button class="btn ghost on-dark icon-only" type="button" id="lvClose" aria-label="닫기">✕</button>' +
         '</div>' +
       '</div>' +
       '<div class="lv-body">' +
         '<aside class="lv-side">' +
+          (opt.preview ? '<div class="lv-preview-note">샘플 고유번호로 도면만 보여 줍니다. 실제 고유번호 발급이나 라벨 배치 기록은 남지 않습니다. 도면의 칸을 누르면 시작 칸이 바뀌고, 닫으면 고른 규격과 시작 칸이 라벨 인쇄에 그대로 적용됩니다.</div>' : '') +
           '<div class="lv-group"><div class="lv-label">코드 형식</div>' +
             '<div class="seg" id="lvFormat"><button type="button" data-format="qr">QR</button><button type="button" data-format="code128">Code128</button></div>' +
             '<div class="lv-hint">12×12mm 칸은 QR을 쓰세요(1D는 스캔이 어렵습니다). 열전사는 Code128도 됩니다.</div></div>' +
@@ -258,6 +262,13 @@ export function createLabelPrinter(deps) {
 
   function $(sel) { return root.querySelector(sel); }
 
+  function snapshot() {
+    return { preset: state.preset, startSlot: state.startSlot, format: state.format, preview: !!opt.preview };
+  }
+  function notifyChange() {
+    if (opt && typeof opt.onChange === 'function') { try { opt.onChange(snapshot()); } catch (e) {} }
+  }
+
   function wire() {
     $('#lvPreset').addEventListener('change', (e) => {
       state.preset = e.target.value;
@@ -274,6 +285,7 @@ export function createLabelPrinter(deps) {
       syncControls();
       render();
       applyPageCss();
+      notifyChange();
     });
     ['lvOffX', 'lvOffY'].forEach((id) => {
       $('#' + id).addEventListener('input', (e) => {
@@ -294,11 +306,13 @@ export function createLabelPrinter(deps) {
       if (!p.exact) return;
       state.startSlot = clampStartSlot(num(e.target.value, 1), p.cols * p.rows);
       render();
+      notifyChange();
     });
     $('#lvStartReset').addEventListener('click', () => {
       state.startSlot = 1;
       $('#lvStartSlot').value = '1';
       render();
+      notifyChange();
     });
     paper.addEventListener('click', (e) => {
       const p = preset();
@@ -311,7 +325,9 @@ export function createLabelPrinter(deps) {
       if (idx < 0) return;
       state.startSlot = clampStartSlot(idx + 1, p.cols * p.rows);
       render();
-      toast(state.startSlot + '번 칸부터 인쇄합니다', 'ok', 1500);
+      syncControls();
+      notifyChange();
+      toast(opt.preview ? (state.startSlot + '번 칸이 시작 칸입니다 · 미리보기라 기록되지 않습니다') : (state.startSlot + '번 칸부터 인쇄합니다'), 'ok', 1500);
     });
     ['lvShowSku', 'lvShowName', 'lvCutline', 'lvBoundary'].forEach((id) => {
       const el = $('#' + id);
@@ -332,6 +348,7 @@ export function createLabelPrinter(deps) {
       saveSet();
       syncControls();
       render();
+      notifyChange();
     });
     $('#lvPrint').addEventListener('click', () => {
       applyPageCss();
@@ -590,21 +607,26 @@ export function createLabelPrinter(deps) {
   }
 
   function close() {
+    const prevOpt = opt || {};
+    const info = root ? snapshot() : null;
     if (printStyle && printStyle.parentNode) printStyle.parentNode.removeChild(printStyle);
     printStyle = null;
     cache = new Map();
     if (root && root.parentNode) root.parentNode.removeChild(root);
     root = null; paper = null; measure = null;
     doc.body.classList.remove('label-open');
+    opt = {};
+    if (info && typeof prevOpt.onClose === 'function') { try { prevOpt.onClose(info); } catch (e) {} }
   }
 
   /* open(rows, options)
      rows: [{serial_no, sku, name}]
-     options: { preset, format, startSlot, title, onConfirm, confirmText, lockBoundary, boundary } */
+     options: { preset, format, startSlot, title, onConfirm, confirmText, lockBoundary, boundary,
+                preview, onClose, onChange } */
   function open(list, options) {
-    opt = options || {};
     if (!list || !list.length) { toast('인쇄할 고유번호가 없습니다', 'err'); return; }
     close();
+    opt = options || {};
     readSet();
     if (opt.preset) state.preset = opt.preset;
     if (opt.format) state.format = opt.format;

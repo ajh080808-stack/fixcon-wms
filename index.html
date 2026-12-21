@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261221a" />
+<link rel="stylesheet" href="assets/styles.css?v=20261221c" />
 </head>
 <body class="auth-locked">
 
@@ -128,8 +128,11 @@
             <h2 class="panel-title">품목 선택</h2>
             <span class="dim small" id="inSelectedInfo"></span>
           </div>
-          <div class="toolbar-left" style="margin-bottom:8px">
-            <select id="inCategory" class="select" aria-label="대분류"></select>
+          <div class="toolbar-left" id="inbSearchBar" style="margin-bottom:8px">
+            <select id="inCat1" class="select cat-select" aria-label="입고 대분류"></select>
+            <select id="inCat2" class="select cat-select" aria-label="입고 중분류"></select>
+            <select id="inCat3" class="select cat-select" aria-label="입고 소분류"></select>
+            <select id="inCat4" class="select cat-select" aria-label="입고 세분류"></select>
             <input id="inSearch" class="input" type="search" placeholder="SKU · 품목명 검색" aria-label="입고 품목 검색" />
           </div>
           <div class="table-wrap"><table class="table" id="inItemTable"></table></div>
@@ -137,7 +140,7 @@
         </div>
       </div>
       <div class="in-col">
-        <div class="panel panel-pad">
+        <div class="panel panel-pad" id="inbIssuePanel">
           <div class="panel-head"><h2 class="panel-title">고유번호 발급·입고</h2></div>
           <div class="kv" id="inChosen"></div>
           <div class="form-grid" style="margin-top:10px">
@@ -157,14 +160,17 @@
 
   <!-- ======================= 라벨 인쇄 ======================= -->
   <section class="view" id="view-labels" hidden aria-label="라벨 인쇄">
-    <div class="panel panel-pad">
-      <div class="panel-head"><h2 class="panel-title">라벨 인쇄 설정</h2><span class="dim small" id="labelSettingInfo"></span></div>
+    <div class="panel panel-pad" id="labelSettingsPanel">
+      <div class="panel-head">
+        <div class="panel-head-title"><h2 class="panel-title">라벨 인쇄 설정</h2><span class="dim small" id="labelSettingInfo"></span></div>
+        <button class="btn small primary" id="btnLabelPreview" type="button" title="아이라벨 880(280칸)·CL923(230칸) 도면을 눈으로 보고 시작 칸을 눌러 고릅니다. 입고·배치 생성 전에도 볼 수 있고, 실제 기록은 남기지 않습니다">도면 미리보기·칸 선택</button>
+      </div>
       <div class="form-grid">
         <label class="field"><span>라벨 규격</span><select id="lblPreset" class="select"></select></label>
         <label class="field"><span>시작 칸</span><input id="lblStart" class="input mono" type="number" min="1" value="1" /></label>
         <label class="field"><span>코드 형식</span><select id="lblFormat" class="select"><option value="qr">QR</option><option value="code128">Code128</option></select></label>
       </div>
-      <p class="dim small" style="margin-top:8px">규격·0.2mm 위치 보정·시작 칸·품목 경계 구분 라벨은 인쇄 화면 안에서도 바꿀 수 있습니다. 도면 미리보기의 칸을 누르면 그 칸이 시작 칸이 됩니다.</p>
+      <p class="dim small" style="margin-top:8px">[도면 미리보기·칸 선택]을 누르면 입고하거나 배치를 만들기 전에도 아이라벨 880(280칸)·CL923(230칸) 도면을 바로 볼 수 있습니다. 도면의 칸을 누르면 그 칸이 시작 칸이 되고, 닫으면 여기 규격·시작 칸에 반영됩니다. 규격·0.2mm 위치 보정·시작 칸·품목 경계 구분 라벨은 인쇄 화면 안에서도 바꿀 수 있습니다.</p>
     </div>
 
     <div class="out-grid" style="margin-top:14px">
@@ -222,7 +228,10 @@
   <section class="view" id="view-stock" hidden aria-label="재고">
     <div class="stat-strip" id="stockStats"></div>
     <div class="stock-filterbar" aria-label="재고 필터">
-      <select id="stockCategory" class="select sf-select" aria-label="대분류"></select>
+      <select id="stockCat1" class="select sf-select cat-select" aria-label="대분류"></select>
+      <select id="stockCat2" class="select sf-select cat-select" aria-label="중분류"></select>
+      <select id="stockCat3" class="select sf-select cat-select" aria-label="소분류"></select>
+      <select id="stockCat4" class="select sf-select cat-select" aria-label="세분류"></select>
       <select id="stockPart" class="select sf-select" aria-label="부품군"></select>
       <select id="stockMigration" class="select sf-select" aria-label="전환 상태">
         <option value="">전환 상태 전체</option>
@@ -235,6 +244,7 @@
       <input id="stockSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="재고 검색" />
       <button class="btn ghost small" id="btnStockReset" type="button">초기화</button>
       <span class="sf-count" id="stockCount" aria-live="polite"></span>
+      <button class="btn small primary" id="btnStockExcel" type="button" title="지금 적용된 필터(분류·부품군·전환 상태·검색어)에 맞는 재고를 픽스콘_재고_YYYY-MM-DD.xlsx 로 내려받습니다. 필터가 없으면 전체 재고">재고 엑셀 받기</button>
     </div>
     <div class="table-wrap"><table class="table" id="stockTable"></table></div>
     <div id="stockPager" class="pager"></div>
@@ -318,7 +328,7 @@
       <div class="kv" id="myAccount"></div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn" id="btnMyPassword" type="button">비밀번호 변경</button>
-        <button class="btn" id="btnTutorialAgain" type="button">사용 가이드 다시 보기</button>
+        <button class="btn" id="btnTutorialAgain" type="button">화면 짚어주는 투어 다시 보기</button>
         <button class="btn ghost" id="btnMyLogout" type="button">로그아웃</button>
       </div>
     </div>
@@ -370,6 +380,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261221a"></script>
+<script type="module" src="assets/app.js?v=20261221c"></script>
 </body>
 </html>

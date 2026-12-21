@@ -10,14 +10,17 @@ import {
 } from './lib/serial.js';
 import {
   buildLogenRows, buildLogenWorkbook, logenFileName, parseTrackingPaste, matchTrackingPaste,
-  formatLogenPhone, buildLogenAoa, LOGEN_COLUMN_COUNT
+  normalizeTracking, formatLogenPhone, buildLogenAoa, LOGEN_COLUMN_COUNT
 } from './lib/logenexcel.js';
 import {
   LABEL_PRESETS, createLabelPrinter, clampStartSlot, exactSheetSize
 } from './lib/labels.js';
+import { GUIDE_SECTIONS, hasSeenGuide, markGuideSeen, resetGuideSeen } from './lib/guide.js';
+import { TOUR_STEPS, computeTourLayout } from './lib/tour.js';
 import {
-  TUTORIAL_STEPS, GUIDE_SECTIONS, hasSeenGuide, markGuideSeen, resetGuideSeen
-} from './lib/guide.js';
+  buildCategoryIndex, cascadeOptions, deepestSelected, itemMatchesCategory, categoryNames
+} from './lib/categories.js';
+import { buildStockExcelAoa, buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -117,14 +120,14 @@ const state = {
   out: { ships: [], links: [], orders: [], orderItems: [], serials: [], manual: [], filter: 'all', search: '', loaded: false },
   jobs: [],
   loaded: { inbound: false, labels: false, returns: false, logs: false, accounts: false, settings: false },
-  in: { selectedSku: '', page: 1, search: '', category: '', rows: [] },
-  stock: { page: 1, search: '', category: '', part: '', migration: '', onlyStock: false },
+  in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', rows: [] },
+  stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false },
+  catIndex: null,
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
   retCard: null,
   accounts: [],
-  health: null,
-  tutorialStep: 0
+  health: null
 };
 
 function can(perm) {
@@ -219,7 +222,7 @@ function showModal(opts) {
   modal.setAttribute('aria-modal', 'true');
   modal.innerHTML =
     '<div class="modal-head"><div><div class="modal-title">' + esc(opts.title || '') + '</div>' +
-    (opts.sub ? '<div class="modal-sub">' + esc(opts.sub) + '</div>' : '') + '</div>' +
+    (opts.subHtml ? '<div class="modal-sub">' + opts.subHtml + '</div>' : (opts.sub ? '<div class="modal-sub">' + esc(opts.sub) + '</div>' : '')) + '</div>' +
     '<button class="modal-x" type="button" aria-label="닫기">✕</button></div>' +
     '<div class="modal-body">' + (opts.bodyHtml || '') + '</div>' +
     (opts.footHtml ? '<div class="modal-foot">' + opts.footHtml + '</div>' : '');
@@ -328,11 +331,11 @@ async function enterApp(session) {
   }
   const firstView = can('can_outbound') ? 'outbound' : (can('can_inbound') ? 'inbound' : 'stock');
   await switchView(firstView);
-  // 최초 로그인 1회 자동 튜토리얼
+  // 최초 로그인 1회 자동 인터랙티브 투어 (화면 요소를 짚어 주며 진행)
   const sesKey = 'fixcon.guide.session.' + session.user.id;
   if (!hasSeenGuide(session.user.id) && !sessionStorage.getItem(sesKey)) {
     sessionStorage.setItem(sesKey, '1');
-    showTutorial(0);
+    startTour({ auto: true });
   }
   refreshHealth();
 }
@@ -399,16 +402,43 @@ async function loadCore() {
   state.stockView = stock;
   state.stockMap = new Map(stock.map((s) => [s.sku, s]));
   state.categories = cats;
+  state.catIndex = buildCategoryIndex(cats);
   populateCategorySelects();
 }
 
-function populateCategorySelects() {
-  const roots = state.categories.filter((c) => Number(c.depth) === 1);
-  const opts = '<option value="">대분류 전체</option>' + roots.map((c) => '<option value="' + esc(c.name) + '">' + esc(c.name) + '</option>').join('');
-  ['#inCategory', '#stockCategory'].forEach((sel) => {
-    const el = $(sel);
-    if (el) { const prev = el.value; el.innerHTML = opts; el.value = prev; }
+/* 대분류 → 중분류 → 소분류 → 세분류 연동 드롭다운 (prefix: 'in' | 'stock') */
+function renderCategoryCascade(prefix, sel) {
+  if (!state.catIndex) state.catIndex = buildCategoryIndex(state.categories || []);
+  const keys = ['cat1', 'cat2', 'cat3', 'cat4'];
+  const levels = cascadeOptions(state.catIndex, sel);
+  keys.forEach((key, i) => {
+    const el = document.getElementById(prefix + 'Cat' + (i + 1));
+    if (!el) return;
+    const def = levels[i];
+    el.innerHTML = def.options.map((o) => '<option value="' + esc(o.value) + '"' + (o.disabled ? ' disabled' : '') + '>' + esc(o.label) + '</option>').join('');
+    el.disabled = !!def.disabled;
+    const want = sel[key] || '';
+    el.value = want;
+    if (el.value !== want) { sel[key] = ''; el.value = ''; }
   });
+}
+
+function bindCategoryCascade(prefix, sel, onChange) {
+  for (let lvl = 1; lvl <= 4; lvl++) {
+    const el = document.getElementById(prefix + 'Cat' + lvl);
+    if (!el) continue;
+    el.addEventListener('change', (e) => {
+      sel['cat' + lvl] = e.target.value || '';
+      for (let d = lvl + 1; d <= 4; d++) sel['cat' + d] = '';
+      renderCategoryCascade(prefix, sel);
+      onChange();
+    });
+  }
+}
+
+function populateCategorySelects() {
+  renderCategoryCascade('in', state.in);
+  renderCategoryCascade('stock', state.stock);
   const parts = Array.from(new Set(state.items.map((i) => i.part_group).filter(Boolean))).sort();
   const partEl = $('#stockPart');
   if (partEl) {
@@ -612,6 +642,7 @@ function boxCardHtml(s) {
     ? '<span class="badge err">발송 실패' + (s.dispatch_refusal_code ? ' · ' + esc(s.dispatch_refusal_code) : '') + '</span>' : '';
   const actions = [];
   if (s.status !== 'VOIDED') actions.push('<button class="btn small' + (s.status === 'OPEN' ? ' primary' : '') + '" type="button" data-open-scan="' + s.shipment_id + '">' + (s.status === 'OPEN' ? '박스 열기(스캔)' : '박스 보기') + '</button>');
+  if (s.status === 'OPEN') actions.push('<button class="btn small" type="button" data-track-edit="' + s.shipment_id + '" title="' + (s.tracking_no ? '이 박스의 송장번호를 바꿉니다' : '이 박스에만 송장번호를 넣습니다') + '">' + (s.tracking_no ? '송장 수정' : '송장 입력') + '</button>');
   if (s.status === 'OPEN' && info.links.length >= 2) actions.push('<button class="btn small" type="button" data-split-box="' + s.shipment_id + '">새 박스로 분리</button>');
   if (s.status === 'OPEN' && info.remaining === 0 && info.needed > 0 && info.unpick === 0 && s.tracking_no) actions.push('<button class="btn small" type="button" data-pack-box="' + s.shipment_id + '">출고 완료</button>');
   if ((s.status === 'PACKED' || s.status === 'DISPATCH_PENDING') && s.tracking_no) actions.push('<button class="btn small primary" type="button" data-dispatch-box="' + s.shipment_id + '">카페24 발송처리</button>');
@@ -807,6 +838,61 @@ function openTrackingPaste() {
   });
 }
 
+/* ---------- 송장번호 개별 입력·수정 (OPEN 박스 1개) ---------- */
+function findShipForTracking(shipmentId) {
+  if (scanCtx && scanCtx.detail && scanCtx.detail.ship && Number(scanCtx.detail.ship.shipment_id) === Number(shipmentId)) return scanCtx.detail.ship;
+  return state.out.ships.find((s) => Number(s.shipment_id) === Number(shipmentId)) || null;
+}
+
+function trackingBtnHtml(ship, extraCls) {
+  if (!ship || ship.status !== 'OPEN') return '';
+  return '<button class="btn small' + (extraCls ? ' ' + extraCls : '') + '" type="button" data-track-edit="' + ship.shipment_id + '" title="' +
+    (ship.tracking_no ? '이 박스의 송장번호를 바꿉니다' : '이 박스에만 송장번호를 넣습니다') + '">' +
+    (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>';
+}
+
+function scanMetaHtml(ship) {
+  const track = ship.tracking_no ? '송장 ' + esc(ship.tracking_no) : '송장 미입력';
+  const st = ship.status === 'OPEN' ? 'OPEN' : ship.status;
+  return '<span class="scan-meta-text">' + track + ' · ' + esc(st) + '</span>' + trackingBtnHtml(ship, 'scan-meta-track');
+}
+
+function openTrackingModal(shipmentId) {
+  const ship = findShipForTracking(shipmentId);
+  if (!ship) { toast('박스를 찾을 수 없습니다', 'err'); return; }
+  if (ship.status !== 'OPEN') { toast('OPEN 상태의 박스에만 송장을 넣을 수 있습니다', 'err', 3200); return; }
+  const current = ship.tracking_no || '';
+  formModal({
+    title: current ? '송장번호 수정' : '송장번호 입력',
+    sub: '박스 #' + shipmentId + (ship.box_label || ship.recipient_name ? ' · ' + (ship.box_label || ship.recipient_name) : '') + (current ? ' · 현재 송장 ' + current : ' · 송장 미입력'),
+    narrow: true,
+    fields: [{
+      name: 'tracking_no', label: '송장번호 (숫자 8~14자리)', value: current, mono: true, span2: true,
+      placeholder: '예: 458412345678',
+      hint: '로젠에서 받은 송장번호를 그대로 넣습니다. 공백·하이픈은 자동으로 지워집니다.'
+    }],
+    submitText: current ? '송장번호 수정' : '송장번호 입력',
+    onSubmit: async (v) => {
+      const tracking = normalizeTracking(v.tracking_no);
+      if (!/^[0-9]{8,14}$/.test(tracking)) throw new Error('송장번호는 숫자 8~14자리여야 합니다.');
+      if (tracking === current) throw new Error('지금 송장번호와 같습니다.');
+      const dup = state.out.ships.find((s) => Number(s.shipment_id) !== Number(shipmentId) && s.tracking_no === tracking);
+      if (dup) throw new Error('다른 박스 #' + dup.shipment_id + ' 에 이미 쓰인 송장번호입니다.');
+      let res;
+      try {
+        res = await rpc('fc_issue_tracking', { p_items: [{ shipment_id: Number(shipmentId), tracking_no: tracking }] });
+      } catch (err) {
+        const det = err && err.data && Array.isArray(err.data.errors) ? err.data.errors.map((x) => x.message).filter(Boolean).join(' / ') : '';
+        throw new Error(det || (err && err.message) || '송장번호를 반영하지 못했습니다');
+      }
+      if (!res || res.count !== 1) throw new Error('송장번호를 반영하지 못했습니다');
+      toast((current ? '송장번호를 수정했습니다 · ' : '송장번호를 입력했습니다 · ') + tracking, 'ok', 3200);
+      await loadOutbound();
+      if (scanCtx && Number(scanCtx.shipmentId) === Number(shipmentId)) await reloadScanDetail();
+    }
+  });
+}
+
 async function openSplitModal(shipmentId) {
   const info = boxItems(shipmentId);
   if (info.links.length < 2) { toast('분리할 주문이 없습니다(박스에 주문 1건)', 'err'); return; }
@@ -854,8 +940,12 @@ async function openScan(shipmentId) {
   try { detail = await loadBoxDetail(shipmentId); } catch (err) { toast(err.message, 'err'); return; }
   const ship = detail.ship;
   const ctl = showModal({ title: (ship.box_label || ship.recipient_name || '박스') + ' · 박스 #' + shipmentId, wide: true, cls: 'scan-modal',
-    sub: (ship.tracking_no ? '송장 ' + ship.tracking_no : '송장 미입력') + ' · ' + (ship.status === 'OPEN' ? 'OPEN' : ship.status),
+    subHtml: scanMetaHtml(ship),
     bodyHtml: '<div id="scanBody"></div>', onClose: () => { scanCtx = null; } });
+  ctl.modal.addEventListener('click', (e) => {
+    const tb = e.target.closest('[data-track-edit]');
+    if (tb) { e.preventDefault(); openTrackingModal(Number(tb.dataset.trackEdit)); }
+  });
   scanCtx = { shipmentId, detail, modal: ctl, alert: null, jitSerials: [] };
   renderScanModal();
 }
@@ -865,6 +955,8 @@ function renderScanModal() {
   const { shipmentId, detail, alert } = scanCtx;
   const ship = detail.ship;
   const isOpen = ship.status === 'OPEN';
+  const subEl = $('.modal-sub', scanCtx.modal.modal);
+  if (subEl) subEl.innerHTML = scanMetaHtml(ship);
   const body = $('#scanBody', scanCtx.modal.modal);
   // 품목 줄
   const lines = [];
@@ -924,6 +1016,7 @@ function renderScanModal() {
         '</div></div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
           (isOpen ? '<button class="btn primary" type="button" id="scanPackBtn"' + (allBoxed && ship.tracking_no ? '' : ' disabled') + ' title="' + (ship.tracking_no ? '' : '송장번호를 먼저 입력하세요') + '">출고 완료</button>' : '') +
+          (isOpen ? '<button class="btn" type="button" id="scanTrackBtn" data-track-edit="' + shipmentId + '">' + (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>' : '') +
           (isOpen && detail.links.length >= 2 ? '<button class="btn" type="button" id="scanSplitBtn">새 박스로 분리</button>' : '') +
           ((ship.status === 'PACKED' || ship.status === 'DISPATCH_PENDING') ? '<button class="btn" type="button" id="scanUnpackBtn">박스 열기(되돌리기)</button>' : '') +
           ((ship.status === 'PACKED' || ship.status === 'DISPATCH_PENDING') ? '<button class="btn primary" type="button" id="scanDispatchBtn">카페24 발송처리</button>' : '') +
@@ -1097,6 +1190,41 @@ function openPrinterForBatch(batchId, rows, o) {
       if (state.loaded.labels) { await Promise.all([loadUnprinted(), loadBatches()]).catch(() => {}); }
       if (o.onDone) { try { o.onDone(); } catch (e) {} }
     }
+  });
+}
+
+/* ---------- 라벨 도면 미리보기·칸 선택 (입고·배치 생성 전에도 도면을 바로 본다) ---------- */
+function labelPreviewRows() {
+  return [
+    { serial_no: makeSerial('00000097'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
+    { serial_no: makeSerial('00000098'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
+    { serial_no: makeSerial('00000099'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
+    { serial_no: makeSerial('00000100'), sku: 'FCV-EX-002', name: '예시 품목 · 배터리' },
+    { serial_no: makeSerial('00000101'), sku: 'FCV-EX-002', name: '예시 품목 · 배터리' }
+  ];
+}
+
+function applyPreviewLabelSettings(info) {
+  if (!info) return;
+  const lp = $('#lblPreset');
+  if (lp && info.preset) lp.value = info.preset;
+  const ls = $('#lblStart');
+  if (ls && info.startSlot != null) ls.value = String(info.startSlot);
+  const lf = $('#lblFormat');
+  if (lf && info.format) lf.value = info.format;
+}
+
+function openLabelPreview(opts) {
+  const o = opts || {};
+  const preset = o.preset || ($('#lblPreset') && $('#lblPreset').value) || 'ILABEL880';
+  const startSlot = Number(o.startSlot || ($('#lblStart') && $('#lblStart').value) || 1);
+  const format = o.format || ($('#lblFormat') && $('#lblFormat').value) || 'qr';
+  return printer.open(labelPreviewRows(), {
+    preset, startSlot, format,
+    title: '라벨 도면 미리보기 · 칸 선택',
+    preview: true,
+    onChange: (info) => applyPreviewLabelSettings(info),
+    onClose: (info) => applyPreviewLabelSettings(info)
   });
 }
 
@@ -1361,8 +1489,9 @@ async function loadInbound() {
 
 function inboundFiltered() {
   const q = (state.in.search || '').trim().toLowerCase();
+  const catSel = deepestSelected(state.in);
   return state.stockView.filter((s) => {
-    if (state.in.category && !(String(s.category_path || '').startsWith(state.in.category))) return false;
+    if (!itemMatchesCategory(s, catSel, state.catIndex)) return false;
     if (q && !(s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '')).toLowerCase().includes(q)) return false;
     return true;
   }).sort((a, b) => a.sku.localeCompare(b.sku));
@@ -1468,14 +1597,37 @@ function ensureStockAuditPanel() {
 function stockFiltered() {
   const f = state.stock;
   const q = (f.search || '').trim().toLowerCase();
+  const catSel = deepestSelected(f);
   return state.stockView.filter((s) => {
-    if (f.category && !(String(s.category_path || '').startsWith(f.category))) return false;
+    if (!itemMatchesCategory(s, catSel, state.catIndex)) return false;
     if (f.part && s.part_group !== f.part) return false;
     if (f.migration && s.migration_status !== f.migration) return false;
     if (f.onlyStock && !((s.physical_qty || 0) > 0 || (s.available_qty || 0) > 0)) return false;
     if (q && !(s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '') + ' ' + (s.model || '')).toLowerCase().includes(q)) return false;
     return true;
   }).sort((a, b) => a.sku.localeCompare(b.sku));
+}
+
+function kstDateTimeFull(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
+/* 재고 탭 [재고 엑셀 받기] — 현재 화면 필터(분류·부품군·전환상태·검색어) 결과 전체를 .xlsx 로 */
+function downloadStockExcel() {
+  if (typeof XLSX === 'undefined') { toast('엑셀 라이브러리를 불러오지 못했습니다', 'err', 3600); return; }
+  const rows = stockFiltered();
+  if (!rows.length) { toast('내려받을 재고가 없습니다', 'err'); return; }
+  try {
+    const wb = buildStockExcelWorkbook(XLSX, rows, state.catIndex, { formatTime: kstDateTimeFull });
+    const name = stockExcelFileName(todayKst());
+    XLSX.writeFile(wb, name);
+    toast('재고 엑셀을 저장했습니다 · ' + rows.length + '개 품목 · ' + name, 'ok', 3600);
+  } catch (err) {
+    toast('재고 엑셀을 만들지 못했습니다: ' + ((err && err.message) || ''), 'err', 4200);
+  }
 }
 
 function renderStock() {
@@ -1977,49 +2129,309 @@ async function refreshHealth() {
 }
 
 /* =====================================================================
-   사용 가이드 · 최초 로그인 튜토리얼
+   사용 가이드 · 인터랙티브 스포트라이트 투어
    ===================================================================== */
-function showTutorial(step) {
-  state.tutorialStep = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, step || 0));
-  const s = TUTORIAL_STEPS[state.tutorialStep];
-  const dots = TUTORIAL_STEPS.map((_, i) => '<i class="' + (i === state.tutorialStep ? 'on' : '') + '"></i>').join('');
-  const body = '<div class="tut-card">' +
-    '<div class="tut-step-no">STEP ' + s.no + ' / ' + TUTORIAL_STEPS.length + '</div>' +
-    '<div class="tut-title">' + esc(s.title) + '</div>' +
-    '<div class="tut-summary">' + esc(s.summary) + '</div>' +
-    '<ul class="tut-bullets">' + s.bullets.map((b) => '<li>' + esc(b) + '</li>').join('') + '</ul>' +
-    '<div class="tut-dots">' + dots + '</div>' +
-    '<label class="tut-check" style="margin-top:8px"><input type="checkbox" id="tutNever" /> 다시 보지 않기</label>' +
-  '</div>';
-  let ctl = null;
-  const foot = '<button class="btn ghost" type="button" id="tutPrev"' + (state.tutorialStep === 0 ? ' disabled' : '') + '>이전</button>' +
-    (state.tutorialStep < TUTORIAL_STEPS.length - 1
-      ? '<button class="btn primary" type="button" id="tutNext">다음</button>'
-      : '<button class="btn primary" type="button" id="tutDone">시작하기</button>') +
-    '<button class="btn ghost" type="button" id="tutClose">닫기</button>';
-  // 기존 튜토리얼 모달 닫기
-  modalStack.filter((m) => m.modal && m.modal.dataset.tut).forEach((m) => m.close());
-  ctl = showModal({ title: '픽스콘 출고 검수 사용 안내', sub: '처음 쓰는 직원을 위한 4단계 안내 — 언제든 상단 [사용 가이드]에서 다시 볼 수 있습니다', bodyHtml: body, footHtml: foot, cls: 'tut-modal' });
-  ctl.modal.dataset.tut = '1';
-  const never = $('#tutNever', ctl.body);
-  never.checked = hasSeenGuide(state.user && state.user.id);
-  const closeTut = () => { if (never.checked) markGuideSeen(state.user && state.user.id); ctl.close(); };
-  $('.modal-x', ctl.modal).removeEventListener('click', closeTut);
-  $('.modal-x', ctl.modal).addEventListener('click', closeTut);
-  const prev = $('#tutPrev', ctl.modal);
-  if (prev) prev.addEventListener('click', () => { const keep = never.checked; showTutorial(state.tutorialStep - 1); const el = $('#tutNever', modalStack[modalStack.length - 1].body); if (keep && el) el.checked = true; });
-  const next = $('#tutNext', ctl.modal);
-  if (next) next.addEventListener('click', () => { const keep = never.checked; showTutorial(state.tutorialStep + 1); const el = $('#tutNever', modalStack[modalStack.length - 1].body); if (keep && el) el.checked = true; });
-  const done = $('#tutDone', ctl.modal);
-  if (done) done.addEventListener('click', closeTut);
-  const closeBtn = $('#tutClose', ctl.modal);
-  if (closeBtn) closeBtn.addEventListener('click', closeTut);
+const TOUR_HOOKS = {
+  labelPreviewOpen: () => {
+    if (!document.querySelector('#labelView')) {
+      openLabelPreview();
+      tour.previewOpened = true;
+    }
+  },
+  labelPreviewClose: () => {
+    if (tour.previewOpened) {
+      tour.previewOpened = false;
+      try { printer.close(); } catch (e) {}
+    }
+  }
+};
+
+const tour = {
+  active: false, index: 0, step: null, lastStep: null, targetEl: null,
+  root: null, spot: null, bubble: null, pointer: null, observer: null,
+  previewOpened: false, token: 0, raf: 0, guardsBound: false, noAnimTimer: 0
+};
+
+function tourNextFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
+function tourVisibleTarget(step) {
+  const list = (step && step.targets) || [];
+  for (const sel of list) {
+    const el = document.querySelector(sel);
+    if (!el || el.hidden) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    return el;
+  }
+  return null;
+}
+
+function ensureTourRoot() {
+  if (tour.root) return tour.root;
+  const root = document.createElement('div');
+  root.id = 'tourRoot';
+  root.className = 'tour-root';
+  root.hidden = true;
+  root.innerHTML =
+    '<div class="tour-spot" id="tourSpot" aria-hidden="true"></div>' +
+    '<div class="tour-bubble" id="tourBubble" role="dialog" aria-modal="true" aria-labelledby="tourTitle">' +
+      '<div class="tour-pointer" id="tourPointer" aria-hidden="true"><span>여기 눌러 보세요</span></div>' +
+      '<div class="tour-top"><span class="tour-stepno" id="tourStepNo"></span><span class="tour-dots" id="tourDots"></span></div>' +
+      '<div class="tour-title" id="tourTitle"></div>' +
+      '<div class="tour-text" id="tourText"></div>' +
+      '<div class="tour-foot">' +
+        '<label class="tour-never"><input type="checkbox" id="tourNever" /> 다시 보지 않기</label>' +
+        '<div class="tour-actions">' +
+          '<button class="btn small ghost" type="button" id="tourPrev">이전</button>' +
+          '<button class="btn small primary" type="button" id="tourNext">다음</button>' +
+          '<button class="btn small ghost" type="button" id="tourEnd">투어 끝내기</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(root);
+  tour.root = root;
+  tour.spot = root.querySelector('#tourSpot');
+  tour.bubble = root.querySelector('#tourBubble');
+  tour.pointer = root.querySelector('#tourPointer');
+  root.querySelector('#tourPrev').addEventListener('click', () => { if (tour.index > 0) tourGo(tour.index - 1); });
+  root.querySelector('#tourNext').addEventListener('click', () => {
+    if (tour.index >= TOUR_STEPS.length - 1) tourEnd(); else tourGo(tour.index + 1);
+  });
+  root.querySelector('#tourEnd').addEventListener('click', tourEnd);
+  root.querySelector('#tourNever').addEventListener('change', (e) => {
+    const uid = state.user && state.user.id;
+    if (e.target.checked) markGuideSeen(uid); else resetGuideSeen(uid);
+  });
+  return root;
+}
+
+function onTourClick(e) {
+  if (!tour.active) return;
+  if (tour.bubble && tour.bubble.contains(e.target)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+  if (!tour.targetEl) return;
+  const r = tour.targetEl.getBoundingClientRect();
+  const inside = e.clientX >= r.left - 6 && e.clientX <= r.right + 6 && e.clientY >= r.top - 6 && e.clientY <= r.bottom + 6;
+  if (inside || tour.targetEl.contains(e.target)) {
+    if (tour.index >= TOUR_STEPS.length - 1) tourEnd(); else tourGo(tour.index + 1);
+  }
+}
+function onTourMouseDown(e) {
+  if (!tour.active) return;
+  if (tour.bubble && tour.bubble.contains(e.target)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.stopImmediatePropagation();
+}
+function onTourKey(e) {
+  if (!tour.active) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); tourEnd(); return; }
+  const inBubble = tour.bubble && tour.bubble.contains(document.activeElement);
+  if (!inBubble && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); return; }
+  if (!inBubble && e.key === 'ArrowRight') { e.preventDefault(); if (tour.index < TOUR_STEPS.length - 1) tourGo(tour.index + 1); }
+  if (!inBubble && e.key === 'ArrowLeft') { e.preventDefault(); if (tour.index > 0) tourGo(tour.index - 1); }
+}
+function onTourResize() { scheduleTourLayout(false); }
+
+function bindTourGuards(add) {
+  if (!!add === tour.guardsBound) return;
+  tour.guardsBound = !!add;
+  if (add) {
+    window.addEventListener('click', onTourClick, true);
+    window.addEventListener('mousedown', onTourMouseDown, true);
+    window.addEventListener('keydown', onTourKey, true);
+    window.addEventListener('resize', onTourResize);
+    window.addEventListener('scroll', onTourResize, true);
+  } else {
+    window.removeEventListener('click', onTourClick, true);
+    window.removeEventListener('mousedown', onTourMouseDown, true);
+    window.removeEventListener('keydown', onTourKey, true);
+    window.removeEventListener('resize', onTourResize);
+    window.removeEventListener('scroll', onTourResize, true);
+  }
+}
+
+function scheduleTourLayout(animate) {
+  if (!tour.active) return;
+  cancelAnimationFrame(tour.raf);
+  tour.raf = requestAnimationFrame(() => { layoutTour(!!animate); });
+}
+
+function layoutTour(animate) {
+  if (!tour.active || !tour.targetEl || !tour.bubble || !tour.spot) return;
+  if (!animate) {
+    tour.root.classList.add('no-anim');
+    clearTimeout(tour.noAnimTimer);
+    tour.noAnimTimer = setTimeout(() => { if (tour.root) tour.root.classList.remove('no-anim'); }, 80);
+  } else {
+    clearTimeout(tour.noAnimTimer);
+    tour.root.classList.remove('no-anim');
+  }
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const r = tour.targetEl.getBoundingClientRect();
+  const pad = 6;
+  const sl = Math.max(0, Math.min(vw - 1, r.left - pad));
+  const st = Math.max(0, Math.min(vh - 1, r.top - pad));
+  const sr = Math.max(sl + 1, Math.min(vw, r.right + pad));
+  const sb = Math.max(st + 1, Math.min(vh, r.bottom + pad));
+  const sw = sr - sl, sh = sb - st;
+  tour.spot.style.left = sl + 'px';
+  tour.spot.style.top = st + 'px';
+  tour.spot.style.width = sw + 'px';
+  tour.spot.style.height = sh + 'px';
+  const anchor = { left: sl, top: st, right: sr, bottom: sb, width: sw, height: sh };
+  const bw = tour.bubble.offsetWidth, bh = tour.bubble.offsetHeight;
+  const lay = computeTourLayout(anchor, { width: bw, height: bh }, { width: vw, height: vh }, { gap: 22, margin: 10 });
+  tour.bubble.style.left = lay.left + 'px';
+  tour.bubble.style.top = lay.top + 'px';
+  tour.bubble.dataset.place = lay.placement;
+  tour.pointer.dataset.side = lay.pointerSide;
+  tour.pointer.style.display = lay.pointerSide === 'hidden' ? 'none' : '';
+  if (lay.pointerSide === 'top' || lay.pointerSide === 'bottom') {
+    tour.pointer.style.left = lay.pointerOffset + 'px';
+    tour.pointer.style.top = '';
+  } else if (lay.pointerSide === 'left' || lay.pointerSide === 'right') {
+    tour.pointer.style.top = lay.pointerOffset + 'px';
+    tour.pointer.style.left = '';
+  }
+  tour.root.dataset.step = (tour.step && tour.step.id) || '';
+}
+
+function renderTourBubble(step, idx) {
+  const total = TOUR_STEPS.length;
+  $('#tourStepNo').textContent = 'STEP ' + (idx + 1) + ' / ' + total;
+  $('#tourDots').innerHTML = TOUR_STEPS.map((_, i) => '<i class="' + (i === idx ? 'on' : '') + '"></i>').join('');
+  $('#tourTitle').textContent = step.title || '';
+  $('#tourText').textContent = step.text || '';
+  const ptr = tour.pointer && tour.pointer.querySelector('span');
+  if (ptr) ptr.textContent = step.pointer || '여기 눌러 보세요';
+  $('#tourPrev').disabled = idx === 0;
+  $('#tourNext').textContent = idx === total - 1 ? '투어 완료' : '다음';
+  tour.bubble.classList.remove('pop');
+  void tour.bubble.offsetWidth;
+  tour.bubble.classList.add('pop');
+  const dim = Number(step.dim) > 0 ? Number(step.dim) : 0.68;
+  tour.root.style.setProperty('--tour-dim', String(dim));
+  tour.root.dataset.step = '';
+}
+
+function tourObserveTarget(el) {
+  if (typeof ResizeObserver === 'undefined') return;
+  if (tour.observer) tour.observer.disconnect();
+  tour.observer = new ResizeObserver(() => scheduleTourLayout(false));
+  try { tour.observer.observe(el); } catch (e) {}
+}
+
+function scrollTourTarget(el, block) {
+  return new Promise((resolve) => {
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    try { el.scrollIntoView({ block: block || 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' }); }
+    catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
+    const t0 = performance.now();
+    let lastKey = null, stable = 0;
+    const tick = () => {
+      if (!tour.active || !tour.targetEl) { resolve(); return; }
+      scheduleTourLayout(false);
+      const r = el.getBoundingClientRect();
+      const key = Math.round(r.top) + ',' + Math.round(r.bottom) + ',' + Math.round(r.left);
+      if (key === lastKey) stable += 1; else stable = 0;
+      lastKey = key;
+      if (stable >= 3 || performance.now() - t0 > 700) resolve();
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function runTourHook(name) {
+  const fn = TOUR_HOOKS[name];
+  if (!fn) return;
+  try { await fn(); } catch (e) { console.warn('tour hook failed:', name, e); }
+}
+
+async function startTour() {
+  if (modalStack.length) modalStack.slice().forEach((m) => { try { m.close(); } catch (e) {} });
+  closeMobileMenu();
+  if ($('#labelView')) { try { printer.close(); } catch (e) {} }
+  ensureTourRoot();
+  tour.active = true;
+  tour.index = 0; tour.step = null; tour.lastStep = null; tour.targetEl = null;
+  tour.previewOpened = false;
+  tour.root.hidden = false;
+  document.body.classList.add('tour-open');
+  const never = $('#tourNever');
+  if (never) never.checked = hasSeenGuide(state.user && state.user.id);
+  bindTourGuards(true);
+  await tourGo(0);
+}
+
+function tourEnd() {
+  if (!tour.active) return;
+  tour.token += 1;
+  const leaveHook = tour.lastStep && tour.lastStep.after;
+  tour.active = false;
+  if (leaveHook) runTourHook(leaveHook);
+  if (tour.previewOpened) { tour.previewOpened = false; try { printer.close(); } catch (e) {} }
+  if (tour.observer) { tour.observer.disconnect(); tour.observer = null; }
+  bindTourGuards(false);
+  cancelAnimationFrame(tour.raf);
+  if (tour.root) tour.root.hidden = true;
+  document.body.classList.remove('tour-open');
+  tour.targetEl = null; tour.step = null; tour.lastStep = null;
+  const never = $('#tourNever');
+  if (never && never.checked) markGuideSeen(state.user && state.user.id);
+}
+
+async function tourGo(index) {
+  if (!tour.active) return;
+  const total = TOUR_STEPS.length;
+  let idx = Math.max(0, Math.min(total - 1, index));
+  const token = ++tour.token;
+  if (tour.lastStep && tour.lastStep.after && idx !== tour.index) await runTourHook(tour.lastStep.after);
+  if (tour.observer) { tour.observer.disconnect(); tour.observer = null; }
+  for (let guard = 0; guard <= total; guard++) {
+    if (token !== tour.token || !tour.active) return;
+    const step = TOUR_STEPS[idx];
+    if (step.before) await runTourHook(step.before);
+    if (token !== tour.token || !tour.active) return;
+    if (step.view && state.view !== step.view) {
+      await switchView(step.view);
+      if (token !== tour.token || !tour.active) return;
+      await tourNextFrame();
+    }
+    const el = tourVisibleTarget(step);
+    if (!el) {
+      if (step.after) await runTourHook(step.after);
+      if (idx >= total - 1) { tourEnd(); return; }
+      idx += 1;
+      continue;
+    }
+    tour.index = idx; tour.step = step; tour.lastStep = step; tour.targetEl = el;
+    renderTourBubble(step, idx);
+    tourObserveTarget(el);
+    await scrollTourTarget(el, step.scrollBlock);
+    if (token !== tour.token || !tour.active) return;
+    layoutTour(true);
+    setTimeout(() => { if (tour.active && tour.index === idx) scheduleTourLayout(false); }, 140);
+    return;
+  }
+  tourEnd();
 }
 
 function showGuide(initial) {
   let cur = initial || 'start';
   if (!GUIDE_SECTIONS.some((s) => s.id === cur)) cur = GUIDE_SECTIONS[0].id;
-  const body = '<div class="guide-wrap"><div class="guide-nav" id="guideNav">' +
+  const body = '<div class="guide-tour-cta">' +
+      '<button class="btn primary" type="button" id="btnGuideTour">🎯 화면 짚어주는 투어 다시 시작</button>' +
+      '<span class="dim small">실제 화면 위의 버튼·도면을 하나씩 짚어 주며 안내합니다. 투어 중에는 실제로 기록되지 않습니다.</span>' +
+    '</div>' +
+    '<div class="guide-wrap"><div class="guide-nav" id="guideNav">' +
     GUIDE_SECTIONS.map((s) => '<button type="button" data-guide-sec="' + s.id + '" class="' + (s.id === cur ? 'on' : '') + '">' + esc(s.title) + '</button>').join('') +
     '</div><div class="guide-body" id="guideBody"></div></div>';
   const ctl = showModal({ title: '사용 가이드', sub: '탭별 조작법 · 버튼 설명 · 예외 대처 모음', bodyHtml: body, wide: true, cls: 'guide-modal' });
@@ -2037,6 +2449,7 @@ function showGuide(initial) {
     cur = b.dataset.guideSec;
     renderGuide();
   });
+  $('#btnGuideTour', ctl.body).addEventListener('click', () => { ctl.close(); startTour(); });
   renderGuide();
 }
 
@@ -2132,7 +2545,9 @@ function bindStaticEvents() {
     const dispatchBtn = e.target.closest('[data-dispatch-box]');
     const unpackBtn = e.target.closest('[data-unpack-box]');
     const voidBtn = e.target.closest('[data-void-box]');
-    if (openBtn) openScan(Number(openBtn.dataset.openScan));
+    const trackBtn = e.target.closest('[data-track-edit]');
+    if (trackBtn) openTrackingModal(Number(trackBtn.dataset.trackEdit));
+    else if (openBtn) openScan(Number(openBtn.dataset.openScan));
     else if (splitBtn) openSplitModal(Number(splitBtn.dataset.splitBox));
     else if (packBtn) { const ok = await actPack(Number(packBtn.dataset.packBox)); if (ok) flash('ok', '출고 완료', '박스 #' + packBtn.dataset.packBox); }
     else if (dispatchBtn) actDispatchShipment(Number(dispatchBtn.dataset.dispatchBox));
@@ -2145,7 +2560,7 @@ function bindStaticEvents() {
   });
 
   // inbound
-  $('#inCategory').addEventListener('change', (e) => { state.in.category = e.target.value; state.in.page = 1; renderInboundItems(); });
+  bindCategoryCascade('in', state.in, () => { state.in.page = 1; renderInboundItems(); });
   $('#inSearch').addEventListener('input', debounce((e) => { state.in.search = e.target.value; state.in.page = 1; renderInboundItems(); }, 200));
   $('#inItemTable').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-in-sku]');
@@ -2157,6 +2572,7 @@ function bindStaticEvents() {
   $('#btnInSubmit').addEventListener('click', submitInbound);
 
   // labels
+  $('#btnLabelPreview').addEventListener('click', () => openLabelPreview());
   $('#unprintedSearch').addEventListener('input', debounce((e) => { state.labels.printSearch = e.target.value; renderUnprinted(); }, 200));
   $('#btnUnprintedRefresh').addEventListener('click', async () => { await loadUnprinted(); toast('미출력 목록 새로고침', 'ok', 1200); });
   $('#btnUnprintedAll').addEventListener('click', () => {
@@ -2217,14 +2633,16 @@ function bindStaticEvents() {
   });
 
   // stock
-  $('#stockCategory').addEventListener('change', (e) => { state.stock.category = e.target.value; state.stock.page = 1; renderStock(); });
+  bindCategoryCascade('stock', state.stock, () => { state.stock.page = 1; renderStock(); });
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockMigration').addEventListener('change', (e) => { state.stock.migration = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockOnlyStock').addEventListener('change', (e) => { state.stock.onlyStock = e.target.checked; state.stock.page = 1; renderStock(); });
   $('#stockSearch').addEventListener('input', debounce((e) => { state.stock.search = e.target.value; state.stock.page = 1; renderStock(); }, 180));
+  $('#btnStockExcel').addEventListener('click', downloadStockExcel);
   $('#btnStockReset').addEventListener('click', () => {
-    state.stock = { page: 1, search: '', category: '', part: '', migration: '', onlyStock: false };
-    $('#stockCategory').value = ''; $('#stockPart').value = ''; $('#stockMigration').value = ''; $('#stockOnlyStock').checked = false; $('#stockSearch').value = '';
+    state.stock = { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false };
+    renderCategoryCascade('stock', state.stock);
+    $('#stockPart').value = ''; $('#stockMigration').value = ''; $('#stockOnlyStock').checked = false; $('#stockSearch').value = '';
     renderStock();
   });
   $('#stockTable').addEventListener('click', (e) => {
@@ -2268,7 +2686,7 @@ function bindStaticEvents() {
       onSubmit: async (v) => { await rpc('wms_change_my_password', { p_password: v.password }); toast('비밀번호를 변경했습니다', 'ok'); }
     });
   });
-  $('#btnTutorialAgain').addEventListener('click', () => { resetGuideSeen(state.user && state.user.id); showTutorial(0); });
+  $('#btnTutorialAgain').addEventListener('click', () => { startTour(); });
   $('#btnGoAccounts').addEventListener('click', () => switchView('accounts'));
   $('#btnOpsOrderRefresh').addEventListener('click', () => $('#btnOrderRefresh').click());
   $('#btnOpsReturnSync').addEventListener('click', syncReturns);

@@ -1945,3 +1945,109 @@ div.fc-kpi:hover { border-color: var(--line); }
 /* 상단 헤더(어두운 배경) 위 버튼 글자색 */
 .appbar .btn.ghost.on-dark { color: #dbe3ec; border-color: #334150; background: rgba(255, 255, 255, 0.05); }
 .appbar .btn.ghost.on-dark:hover { background: #1d262e; color: #fff; }
+
+/* ================= 인터랙티브 스포트라이트 투어 (2026-12-21) =================
+   실제 화면 요소의 위치만 환하게 뚫어 강조하고, 옆에 말풍선 카드로 설명·"여기 눌러 보세요"를 띄운다.
+   어둠은 .tour-spot 의 거대한 box-shadow 로 만들고, 클릭은 app.js 가 캡처 단계에서 가로챈다. */
+.tour-root { position: fixed; inset: 0; z-index: 1400; pointer-events: none; }
+.tour-root[hidden] { display: none !important; }
+.tour-spot {
+  position: fixed; left: 0; top: 0; width: 1px; height: 1px; border-radius: 10px;
+  pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(6, 10, 15, var(--tour-dim, 0.68));
+  transition: top .22s ease, left .22s ease, width .22s ease, height .22s ease;
+}
+.tour-spot::before, .tour-spot::after {
+  content: ''; position: absolute; inset: -4px; border-radius: 12px;
+  border: 2.5px solid #5ea0ff; pointer-events: none;
+}
+.tour-spot::after { animation: tourPulse 1.5s ease-out infinite; }
+@keyframes tourPulse {
+  0% { opacity: .9; transform: scale(1); }
+  70% { opacity: 0; transform: scale(1.09); }
+  100% { opacity: 0; transform: scale(1.09); }
+}
+.tour-root.no-anim .tour-spot { transition: none; }
+.tour-bubble {
+  position: fixed; left: 10px; top: 10px; z-index: 2; pointer-events: auto;
+  width: min(340px, calc(100vw - 20px));
+  background: #fff; color: var(--ink); border-radius: 10px; padding: 13px 14px 12px;
+  box-shadow: 0 0 0 1px rgba(15, 21, 27, .08), 0 14px 44px rgba(3, 8, 14, .42);
+}
+.tour-bubble.pop { animation: tourPop .18s ease-out; }
+@keyframes tourPop { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: none; } }
+.tour-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.tour-stepno { font-size: 11px; font-weight: 800; letter-spacing: .05em; color: var(--blue); white-space: nowrap; }
+.tour-dots { display: inline-flex; gap: 4px; align-items: center; }
+.tour-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--line); display: block; }
+.tour-dots i.on { background: var(--blue); width: 14px; border-radius: 3px; }
+.tour-title { font-size: 15.5px; font-weight: 800; letter-spacing: -.02em; line-height: 1.35; }
+.tour-text { margin-top: 5px; font-size: 12.8px; line-height: 1.6; color: var(--ink-2); word-break: keep-all; }
+.tour-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.tour-never { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.tour-never input { width: 14px; height: 14px; margin: 0; accent-color: var(--ink); }
+.tour-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.tour-pointer {
+  position: absolute; display: inline-flex; align-items: center; gap: 4px;
+  background: var(--blue); color: #fff; font-size: 11px; font-weight: 800; letter-spacing: -.01em;
+  line-height: 1; padding: 5px 9px; border-radius: 999px; white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(15, 40, 110, .32); pointer-events: none;
+}
+.tour-pointer span { display: block; }
+.tour-pointer::after { content: ''; position: absolute; width: 0; height: 0; border: 5px solid transparent; }
+.tour-pointer[data-side="top"] { left: 50%; top: 0; transform: translate(-50%, calc(-100% - 4px)); }
+.tour-pointer[data-side="top"]::after { left: 50%; top: 100%; margin-left: -5px; border-top-color: var(--blue); }
+.tour-pointer[data-side="bottom"] { left: 50%; top: 100%; transform: translate(-50%, 4px); }
+.tour-pointer[data-side="bottom"]::after { left: 50%; bottom: 100%; margin-bottom: 0; margin-left: -5px; border-bottom-color: var(--blue); }
+.tour-pointer[data-side="left"] { left: 0; top: 50%; transform: translate(calc(-100% - 4px), -50%); }
+.tour-pointer[data-side="left"]::after { right: 100%; top: 50%; margin-top: -5px; border-right-color: var(--blue); }
+.tour-pointer[data-side="right"] { left: 100%; top: 50%; transform: translate(4px, -50%); }
+.tour-pointer[data-side="right"]::after { left: 100%; top: 50%; margin-top: -5px; border-left-color: var(--blue); }
+@media (max-width: 520px) {
+  .tour-bubble { padding: 12px 12px 10px; }
+  .tour-title { font-size: 15px; }
+  .tour-text { font-size: 12.5px; }
+  .tour-end { padding-left: 6px; padding-right: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-spot { transition: none; }
+  .tour-spot::after { animation: none; opacity: .8; }
+  .tour-bubble.pop { animation: none; }
+}
+
+/* 사용 가이드 안 투어 시작 버튼 */
+.guide-tour-cta {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; margin-bottom: 12px;
+  border: 1px solid #bcd0f5; background: #f3f7ff; border-radius: 6px;
+}
+.guide-tour-cta .dim { min-width: 0; }
+
+/* 라벨 도면 미리보기 모드 */
+.lv-preview-tag {
+  font-size: 11px; font-weight: 700; letter-spacing: .01em; padding: 3px 8px; border-radius: 999px;
+  background: rgba(94, 160, 255, .18); border: 1px solid #3f6fc4; color: #cfe0ff; white-space: nowrap;
+}
+.lv-preview-note {
+  background: #eef4ff; border: 1px solid #bcd0f5; color: var(--blue-ink);
+  border-radius: var(--radius); padding: 9px 10px; font-size: 12px; line-height: 1.55;
+  margin-bottom: 12px; word-break: keep-all;
+}
+@media (max-width: 760px) {
+  .lv-preview-tag { font-size: 10px; padding: 2px 6px; }
+}
+
+/* 라벨 설정 패널 머리 · 스캔 모달 송장 버튼 */
+.panel-head-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+#labelSettingsPanel .panel-head { flex-wrap: wrap; }
+.scan-meta-text { margin-right: 8px; }
+.scan-meta-track { height: 26px; padding: 0 8px; font-size: 12px; margin-left: 4px; }
+
+/* 카테고리 연동 드롭다운 (대분류 → 중분류 → 소분류 → 세분류) */
+.cat-select { min-width: 88px; max-width: 150px; }
+#stockCat1, #inCat1 { min-width: 104px; }
+@media (max-width: 520px) {
+  .cat-select.sf-select, .cat-select { width: calc(50% - 4px); max-width: none; min-width: 0; flex: 1 1 calc(50% - 4px); }
+  #inbSearchBar .cat-select { flex: 1 1 calc(50% - 4px); }
+  #inbSearchBar .input { flex: 1 1 100%; }
+}
