@@ -8,8 +8,8 @@
 
 ## 상태
 
-0단계 인프라 기반 구축 중입니다. 웹앱 코드는 아직 들어 있지 않습니다.
+0단계 인프라 기반만 준비된 상태입니다. 웹앱 코드는 아직 들어 있지 않습니다.
 
-- GitHub: `ajh080808-stack/fixcon-wms` (main 브랜치, GitHub Pages 예정)
-- Supabase: 서울 리전(ap-northeast-2) 새 프로젝트 예정
-- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` 예정
+- GitHub: `ajh080808-stack/fixcon-wms` (main 브랜치). GitHub Pages 주소 예정: `https://ajh080808-stack.github.io/fixcon-wms/`
+- Supabase: 프로젝트 `fixcon-wms` · 서울 리전 `ap-northeast-2` · ref `wakmikicathunrjqhgsa` · `https://wakmikicathunrjqhgsa.supabase.co`
+- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` (Ubuntu 24.04 LTS, 1 GB) · 고정 IP `15.165.217.182`
