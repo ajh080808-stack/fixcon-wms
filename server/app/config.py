@@ -1,0 +1,167 @@
+"""fixcon-sync 환경설정.
+
+원칙
+- DRY_RUN 기본값은 반드시 True. 이 값을 False 로 바꾸는 순간이 실제로 카페24에 쓰기를 보내는 순간이다.
+- 값이 비어 있는 채널은 기동하지 않는다(자격증명 없이 도는 워커는 사고만 만든다).
+- 픽스콘 전용 값만 둔다. 아날로(analo) URL·키를 넣지 않는다.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = _env(name)
+    if raw == "":
+        return default
+    return raw.lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name)
+    if raw == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = _env(name)
+    if raw == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+@dataclass(slots=True)
+class Cafe24Settings:
+    store_id: str = "FIXCON_CAFE24"
+    mall_id: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+    shop_no: int = 1
+    redirect_uri: str = "https://fixcon.analo.kr/cafe24/oauth/callback"
+    webhook_verification_code: str = ""
+    poll_interval_sec: int = 60
+    poll_lookback_min: int = 30
+    cancel_lookback_min: int = 1440
+    api_version: str = ""
+    # 카페24 Admin API 는 Leaky Bucket(용량 40, 초당 2회 감소) + 10분 3,000회/600초 쿼터.
+    # 초당 2회 이하로 페이싱한다(기본 2.0).
+    max_rps: float = 2.0
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.mall_id and self.client_id and self.client_secret)
+
+    @property
+    def base_url(self) -> str:
+        return f"https://{self.mall_id}.cafe24api.com/api/v2"
+
+
+@dataclass(slots=True)
+class Settings:
+    database_url: str = ""
+    dry_run: bool = True
+    workers_enabled: bool = True
+    log_level: str = "INFO"
+    host: str = "127.0.0.1"
+    port: int = 8081
+
+    admin_token: str = ""
+
+    alert_telegram_token: str = ""
+    alert_telegram_chat_id: str = ""
+    alert_webhook_url: str = ""
+
+    # WMS 웹(정적 페이지) → fixcon-sync 서버 호출. Supabase 로그인 JWT 검증 + DB 권한 확인.
+    wms_supabase_url: str = ""
+    wms_supabase_anon_key: str = ""
+    wms_supabase_secret_key: str = ""
+    wms_allowed_origins: tuple[str, ...] = ("https://ajh080808-stack.github.io",)
+
+    # 발송처리(1단계에서는 스위치·기본값만)
+    dispatch_enabled: bool = True
+    dispatch_dry_run: bool = True
+
+    # 재고 push(1단계에서는 스위치·기본값만)
+    fc_stock_push_dry_run: bool = True
+    fc_stock_drop_block_from: int = 5
+    fc_stock_drop_block_delta: int = 10
+
+    # 합포장·마감시각(1단계에서는 설정값만)
+    fc_merge_auto: bool = True
+    fc_cutoff_hour: int = 19
+
+    cafe24: Cafe24Settings = field(default_factory=Cafe24Settings)
+
+    @property
+    def alerts_enabled(self) -> bool:
+        return bool(self.alert_telegram_token and self.alert_telegram_chat_id) or bool(
+            self.alert_webhook_url
+        )
+
+
+def load_env_file(path: str | Path = ".env") -> None:
+    try:
+        from dotenv import load_dotenv  # type: ignore
+    except Exception:  # pragma: no cover
+        return
+    if Path(path).exists():
+        load_dotenv(path, override=False)
+
+
+def load_settings(env_file: str | Path = ".env") -> Settings:
+    load_env_file(env_file)
+    cafe24 = Cafe24Settings(
+        store_id=_env("CAFE24_STORE_ID", "FIXCON_CAFE24"),
+        mall_id=_env("CAFE24_MALL_ID"),
+        client_id=_env("CAFE24_CLIENT_ID"),
+        client_secret=_env("CAFE24_CLIENT_SECRET"),
+        shop_no=_env_int("CAFE24_SHOP_NO", 1),
+        redirect_uri=_env("CAFE24_REDIRECT_URI", "https://fixcon.analo.kr/cafe24/oauth/callback"),
+        webhook_verification_code=_env("CAFE24_WEBHOOK_VERIFICATION_CODE"),
+        poll_interval_sec=_env_int("CAFE24_POLL_INTERVAL_SEC", 60),
+        poll_lookback_min=_env_int("CAFE24_POLL_LOOKBACK_MIN", 30),
+        cancel_lookback_min=_env_int("CAFE24_CANCEL_LOOKBACK_MIN", 1440),
+        api_version=_env("CAFE24_API_VERSION", ""),
+        max_rps=_env_float("CAFE24_MAX_RPS", 2.0),
+    )
+    return Settings(
+        database_url=_env("DATABASE_URL"),
+        dry_run=_env_bool("DRY_RUN", True),
+        workers_enabled=_env_bool("WORKERS_ENABLED", True),
+        log_level=_env("LOG_LEVEL", "INFO").upper(),
+        host=_env("HOST", "127.0.0.1"),
+        port=_env_int("PORT", 8081),
+        admin_token=_env("ADMIN_TOKEN"),
+        alert_telegram_token=_env("ALERT_TELEGRAM_BOT_TOKEN"),
+        alert_telegram_chat_id=_env("ALERT_TELEGRAM_CHAT_ID"),
+        alert_webhook_url=_env("ALERT_WEBHOOK_URL"),
+        wms_supabase_url=_env("WMS_SUPABASE_URL").rstrip("/"),
+        wms_supabase_anon_key=_env("WMS_SUPABASE_ANON_KEY"),
+        wms_supabase_secret_key=_env("WMS_SUPABASE_SECRET_KEY"),
+        wms_allowed_origins=tuple(
+            x.strip()
+            for x in _env("WMS_ALLOWED_ORIGINS", "https://ajh080808-stack.github.io").split(",")
+            if x.strip()
+        ),
+        dispatch_enabled=_env_bool("DISPATCH_ENABLED", True),
+        dispatch_dry_run=_env_bool("DISPATCH_DRY_RUN", True),
+        fc_stock_push_dry_run=_env_bool("FC_STOCK_PUSH_DRY_RUN", True),
+        fc_stock_drop_block_from=_env_int("FC_STOCK_DROP_BLOCK_FROM", 5),
+        fc_stock_drop_block_delta=_env_int("FC_STOCK_DROP_BLOCK_DELTA", 10),
+        fc_merge_auto=_env_bool("FC_MERGE_AUTO", True),
+        fc_cutoff_hour=_env_int("FC_CUTOFF_HOUR", 19),
+        cafe24=cafe24,
+    )

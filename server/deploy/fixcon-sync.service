@@ -1,0 +1,41 @@
+[Unit]
+Description=fixcon-sync (픽스콘 도매 WMS <-> 카페24 본점 연동)
+Documentation=file:/opt/fixcon-sync/server/README.md
+After=network-online.target
+Wants=network-online.target
+
+# 재시작 폭주 방지(5분에 10회까지). systemd 245+ 에서는 [Unit] 절에 둔다.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/fixcon-sync/server
+EnvironmentFile=/opt/fixcon-sync/server/.env
+# DRY_RUN 은 .env 에서만 바꾼다. 여기서 덮어쓰지 않는다.
+ExecStart=/opt/fixcon-sync/server/.venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 --port 8081 --proxy-headers --forwarded-allow-ips='127.0.0.1' \
+    --log-level info
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+# 권한 최소화
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/fixcon-sync
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fixcon-sync
+
+[Install]
+WantedBy=multi-user.target

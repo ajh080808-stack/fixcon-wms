@@ -1,0 +1,15 @@
+{
+ "dry_run": true,
+ "batches": 14,
+ "categories": 366,
+ "items": 2776,
+ "new_items": 2776,
+ "existing_items": 0,
+ "total_qty": 39651,
+ "db_counts": {
+  "fc_categories": 0,
+  "fc_items": 0,
+  "fc_item_stock": 0,
+  "fc_initial_load_runs": 0
+ }
+}
