@@ -5,6 +5,7 @@ import json
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -28,6 +29,30 @@ async def health(request: Request) -> JSONResponse:
             {"ok": False, "service": "fixcon-sync", "db_ok": False, "db_error": str(exc)},
             status_code=503,
         )
+    poller = getattr(st, "poller", None)
+    outbox_worker = getattr(st, "outbox_worker", None)
+    dispatch = getattr(st, "dispatch", None)
+    auto_delivered = getattr(st, "cafe24_auto_delivered", None)
+    dispatch_queue: dict = {}
+    try:
+        row = await st.repo.pool.fetchrow(
+            """
+            select
+              count(*) filter (where j.status in ('QUEUED', 'RUNNING')) as active_jobs,
+              count(*) filter (where i.status = 'PENDING') as pending_items,
+              count(*) filter (where i.status in ('FAILED', 'REFUSED')) as failed_items
+              from public.fc_dispatch_jobs j
+              left join public.fc_dispatch_job_items i on i.job_id = j.job_id
+            """
+        )
+        if row:
+            dispatch_queue = {
+                "active_jobs": int(row["active_jobs"] or 0),
+                "pending_items": int(row["pending_items"] or 0),
+                "failed_items": int(row["failed_items"] or 0),
+            }
+    except Exception as exc:
+        dispatch_queue = {"error": str(exc)}
     body = {
         "ok": True,
         "service": "fixcon-sync",
@@ -35,8 +60,18 @@ async def health(request: Request) -> JSONResponse:
         "time": datetime.now(timezone.utc).isoformat(),
         "dry_run": settings.dry_run,
         "workers_enabled": settings.workers_enabled,
-        "workers_started": [],  # 1단계: 워커 미기동(2단계 폴러/합포장/아웃박스 추가)
+        "workers_started": list(getattr(st, "workers_started", []) or []),
         "db_ok": db_ok,
+        "last_poll": (
+            {"at": poller.last_poll.isoformat(), "result": poller.last_result, "error": poller.last_error,
+             "count": poller.poll_count}
+            if poller is not None and poller.last_poll else None
+        ),
+        "outbox": (
+            {"last_run": outbox_worker.last_run.isoformat() if outbox_worker.last_run else None,
+             "summary": outbox_worker.last_summary}
+            if outbox_worker is not None else None
+        ),
         "channels": {
             "cafe24": {
                 "enabled": settings.cafe24.enabled,
@@ -55,11 +90,19 @@ async def health(request: Request) -> JSONResponse:
         "dispatch": {
             "enabled": settings.dispatch_enabled,
             "dry_run": settings.dispatch_dry_run,
+            "queue": dispatch_queue,
+            "last_result": dispatch.last_result if dispatch is not None else {},
         },
         "fc_stock_push": {
             "dry_run": settings.fc_stock_push_dry_run,
             "drop_block_from": settings.fc_stock_drop_block_from,
             "drop_block_delta": settings.fc_stock_drop_block_delta,
+        },
+        "cafe24_auto_delivered": {
+            "enabled": bool(getattr(auto_delivered, "enabled", False)),
+            "dry_run": bool(getattr(auto_delivered, "dry_run", True)),
+            "last_run": auto_delivered.last_run.isoformat() if auto_delivered is not None and auto_delivered.last_run else None,
+            "last_summary": auto_delivered.last_summary if auto_delivered is not None else {},
         },
         "fc_merge_auto": settings.fc_merge_auto,
         "fc_cutoff_hour": settings.fc_cutoff_hour,
@@ -169,7 +212,11 @@ async def cafe24_webhook(request: Request) -> JSONResponse:
         )
         return JSONResponse({"ok": True, "unknown": True, "event_no": event_no})
 
-    # 1단계에는 폴러가 없으므로 수신 기록만 남긴다(2단계에서 즉시 주문 새로고침 연결).
+    # 주문 이벤트 → 폴러에 즉시 재조회 요청(웹훅이 잦거나 밀려도 폴러가 보정한다)
+    order_id = _extract_order_id(payload)
+    poller = getattr(st, "poller", None)
+    if poller is not None:
+        poller.request_refresh(order_id)
     await st.repo.log(
         LogEntry(
             direction="INBOUND_WEBHOOK",
@@ -177,8 +224,26 @@ async def cafe24_webhook(request: Request) -> JSONResponse:
             status="OK",
             platform="CAFE24",
             store_id=store_id,
-            message=f"{ORDER_WEBHOOK_EVENTS[event_no]} (1단계: 기록만)",
+            order_id=order_id,
+            message=f"{ORDER_WEBHOOK_EVENTS[event_no]} → 즉시 재조회 요청",
             response=payload,
         )
     )
-    return JSONResponse({"ok": True, "event_no": event_no, "queued": False})
+    return JSONResponse({"ok": True, "event_no": event_no, "queued": True, "order_id": order_id})
+
+
+def _extract_order_id(payload: Any) -> str | None:
+    """카페24 웹훅 payload 에서 주문번호를 최대한 찾는다(형식이 이벤트마다 다를 수 있어 보수적으로)."""
+    if not isinstance(payload, dict):
+        return None
+    for key in ("order_id",):
+        if payload.get(key):
+            return str(payload[key])
+    res = payload.get("resource")
+    if isinstance(res, dict):
+        if res.get("order_id"):
+            return str(res["order_id"])
+        inner = res.get("order")
+        if isinstance(inner, dict) and inner.get("order_id"):
+            return str(inner["order_id"])
+    return None

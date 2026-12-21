@@ -1,6 +1,9 @@
-"""fixcon-wms PostgreSQL(Supabase) 저장소 — 1단계 최소 구현.
+"""fixcon-wms PostgreSQL(Supabase) 저장소.
 
-1단계에서 쓰는 것: OAuth 토큰(oauth_tokens) 저장/조회, sync_logs 기록, 연결 확인.
+서버는 DATABASE_URL(postgres 역할, security definer 함수 소유자)로 직접 연결한다.
+- OAuth 토큰(oauth_tokens) 저장/조회, sync_logs 기록
+- 주문·주문품목 업서트, 시리얼 RPC 호출
+- 재고 outbox, 발송처리 잡, 반품 큐, 일일 대조, WMS 사용자 권한 조회
 """
 from __future__ import annotations
 
@@ -14,6 +17,15 @@ from ..models import LogEntry, Platform, TokenRecord
 
 def jsonable(value: Any) -> Any:
     return json.dumps(value if value is not None else {}, ensure_ascii=False, default=str)
+
+
+def _decode_json(value: Any) -> Any:
+    if value is None or isinstance(value, (dict, list, bool, int, float)):
+        return value
+    try:
+        return json.loads(value)
+    except Exception:
+        return value
 
 
 class PgRepository:
@@ -92,6 +104,345 @@ class PgRepository:
             record.issued_at,
             record.last_error,
         )
+
+    # ------------------------------------------------------------ 주문·주문품목
+    async def upsert_order(self, order: dict[str, Any]) -> None:
+        await self.pool.execute(
+            """
+            insert into public.fc_orders (
+              order_id, store_id, member_id, buyer_name, receiver_name, receiver_phone,
+              receiver_phone_raw, receiver_zip, receiver_address, receiver_address_norm,
+              shipping_memo, ordered_at, paid, paid_at, canceled, order_status_summary,
+              order_place_id, market_id, total_qty, merge_group_key, merge_key_kind, merge_hold,
+              carrier_code, carrier_name, carrier_kind, raw, last_synced_at, updated_at
+            ) values (
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,
+              $23,$24,$25,$26::jsonb, now(), now()
+            )
+            on conflict (order_id) do update set
+              member_id = coalesce(excluded.member_id, public.fc_orders.member_id),
+              buyer_name = coalesce(excluded.buyer_name, public.fc_orders.buyer_name),
+              receiver_name = excluded.receiver_name,
+              receiver_phone = excluded.receiver_phone,
+              receiver_phone_raw = excluded.receiver_phone_raw,
+              receiver_zip = excluded.receiver_zip,
+              receiver_address = excluded.receiver_address,
+              receiver_address_norm = excluded.receiver_address_norm,
+              shipping_memo = excluded.shipping_memo,
+              ordered_at = excluded.ordered_at,
+              paid = excluded.paid,
+              paid_at = coalesce(excluded.paid_at, public.fc_orders.paid_at),
+              canceled = excluded.canceled,
+              order_status_summary = excluded.order_status_summary,
+              order_place_id = excluded.order_place_id,
+              market_id = excluded.market_id,
+              total_qty = excluded.total_qty,
+              merge_group_key = excluded.merge_group_key,
+              merge_key_kind = excluded.merge_key_kind,
+              merge_hold = excluded.merge_hold,
+              carrier_code = excluded.carrier_code,
+              carrier_name = excluded.carrier_name,
+              carrier_kind = excluded.carrier_kind,
+              raw = excluded.raw,
+              last_synced_at = now(),
+              updated_at = now()
+            """,
+            order["order_id"], order["store_id"], order.get("member_id"), order.get("buyer_name"),
+            order.get("receiver_name") or "", order.get("receiver_phone") or "",
+            order.get("receiver_phone_raw") or "", order.get("receiver_zip") or "",
+            order.get("receiver_address") or "", order.get("receiver_address_norm") or "",
+            order.get("shipping_memo") or "", order["ordered_at"], order.get("paid") or "",
+            order.get("paid_at"), bool(order.get("canceled")), order.get("order_status_summary") or "",
+            order.get("order_place_id"), order.get("market_id"), int(order.get("total_qty") or 0),
+            order.get("merge_group_key"), order.get("merge_key_kind"), bool(order.get("merge_hold")),
+            order.get("carrier_code") or "", order.get("carrier_name") or "",
+            order.get("carrier_kind") or "ROGEN", jsonable(order.get("raw")),
+        )
+
+    async def upsert_order_items(self, items: list[dict[str, Any]]) -> int:
+        count = 0
+        for it in items:
+            await self.pool.execute(
+                """
+                insert into public.fc_order_items (
+                  order_item_id, order_id, sku, cafe24_product_no, cafe24_variant_code,
+                  product_name, option_name, ordered_qty, canceled_qty, cafe24_item_status,
+                  claim_code, claim_quantity, unmapped, carrier_code, carrier_name, updated_at
+                ) values (
+                  $1, $2,
+                  (select sku from public.fc_items where cafe24_variant_code = $3),
+                  $4, $3, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now()
+                )
+                on conflict (order_item_id) do update set
+                  sku = coalesce(excluded.sku, public.fc_order_items.sku),
+                  cafe24_product_no = excluded.cafe24_product_no,
+                  cafe24_variant_code = excluded.cafe24_variant_code,
+                  product_name = excluded.product_name,
+                  option_name = excluded.option_name,
+                  ordered_qty = excluded.ordered_qty,
+                  canceled_qty = excluded.canceled_qty,
+                  cafe24_item_status = excluded.cafe24_item_status,
+                  claim_code = case when excluded.claim_code <> '' then excluded.claim_code else public.fc_order_items.claim_code end,
+                  claim_quantity = greatest(public.fc_order_items.claim_quantity, excluded.claim_quantity),
+                  unmapped = excluded.sku is null and public.fc_order_items.sku is null,
+                  carrier_code = case when excluded.carrier_code <> '' then excluded.carrier_code else public.fc_order_items.carrier_code end,
+                  carrier_name = case when excluded.carrier_name <> '' then excluded.carrier_name else public.fc_order_items.carrier_name end,
+                  updated_at = now()
+                """,
+                it["order_item_id"], it["order_id"], it.get("cafe24_variant_code") or None,
+                it.get("cafe24_product_no") or "", it.get("product_name") or "",
+                it.get("option_name") or "", int(it.get("ordered_qty") or 0),
+                int(it.get("canceled_qty") or 0), it.get("cafe24_item_status") or "",
+                it.get("claim_code") or "", int(it.get("claim_quantity") or 0),
+                bool(it.get("unmapped")), it.get("carrier_code") or "", it.get("carrier_name") or "",
+            )
+            count += 1
+        return count
+
+    # ------------------------------------------------------------ RPC helpers
+    async def rpc(self, fn: str, *args: Any) -> Any:
+        """public.<fn>(args...) 호출 → jsonb 결과(파이썬 객체)."""
+        placeholders = ", ".join(f"${i + 1}" for i in range(len(args)))
+        sql = f"select public.{fn}({placeholders}) as r"
+        row = await self.pool.fetchrow(sql, *args)
+        return _decode_json(row["r"]) if row else None
+
+    async def fetch(self, sql: str, *args: Any) -> list[asyncpg.Record]:
+        return list(await self.pool.fetch(sql, *args))
+
+    async def fetchrow(self, sql: str, *args: Any) -> asyncpg.Record | None:
+        return await self.pool.fetchrow(sql, *args)
+
+    # ------------------------------------------------------------ 재고 outbox
+    async def pending_outbox(self, limit: int = 10) -> list[asyncpg.Record]:
+        rows = await self.pool.fetch(
+            """
+            select distinct on (o.sku) o.id, o.sku, o.target_qty, o.source_version, o.reason, o.attempts
+              from public.fc_stock_outbox o
+             where o.status = 'PENDING'
+               and (o.next_attempt_at is null or o.next_attempt_at <= now())
+             order by o.sku, o.id desc
+             limit $1
+            """,
+            limit,
+        )
+        return list(rows)
+
+    async def load_stock_state(self, sku: str) -> asyncpg.Record | None:
+        return await self.pool.fetchrow(
+            """
+            select s.sku, s.unlabeled_qty, s.in_stock_qty, s.boxed_qty, s.reserved_qty, s.discarded_qty,
+                   s.last_pushed_qty, s.last_pushed_version, s.push_locked, s.version,
+                   greatest(0, s.unlabeled_qty + s.in_stock_qty - s.reserved_qty) as available_qty,
+                   i.cafe24_product_no, i.cafe24_variant_code, i.use_inventory, i.display_name, i.active
+              from public.fc_item_stock s
+              join public.fc_items i on i.sku = s.sku
+             where s.sku = $1
+            """,
+            sku,
+        )
+
+    async def finish_outbox(
+        self,
+        outbox_id: int,
+        sku: str,
+        status: str,
+        *,
+        message: str = "",
+        blocked_reason: str | None = None,
+        http_status: int | None = None,
+        retry_at: Any = None,
+        attempts_delta: int = 1,
+        request: Any = None,
+        response: Any = None,
+    ) -> None:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    update public.fc_stock_outbox
+                       set status = $3,
+                           attempts = attempts + $4,
+                           last_error = $5,
+                           blocked_reason = $6,
+                           next_attempt_at = $7,
+                           updated_at = now()
+                     where id = $1 and sku = $2
+                    """,
+                    outbox_id, sku, status, attempts_delta, message[:800] if message else None,
+                    blocked_reason, retry_at,
+                )
+                if status != "PENDING":
+                    await conn.execute(
+                        """
+                        update public.fc_stock_outbox
+                           set status = 'DONE', last_error = 'superseded', updated_at = now()
+                         where sku = $1 and id < $2 and status = 'PENDING'
+                        """,
+                        sku, outbox_id,
+                    )
+
+    async def mark_stock_pushed(self, sku: str, qty: int, version: int | None) -> None:
+        await self.pool.execute(
+            """
+            update public.fc_item_stock
+               set last_pushed_qty = $2, last_pushed_version = $3, updated_at = now()
+             where sku = $1
+            """,
+            sku, qty, version,
+        )
+
+    # ------------------------------------------------------------ 발송처리 잡
+    async def dispatch_job_create(
+        self,
+        shipment_ids: list[int] | None,
+        scope: str,
+        requested_by: str,
+        trigger_type: str = "MANUAL",
+    ) -> dict[str, Any]:
+        return await self.rpc(
+            "fc_dispatch_job_create", shipment_ids, scope or "packed", requested_by or "", trigger_type or "MANUAL"
+        )
+
+    async def get_job(self, job_id: int) -> asyncpg.Record | None:
+        return await self.pool.fetchrow("select * from public.fc_dispatch_jobs where job_id = $1", job_id)
+
+    async def list_jobs(self, limit: int = 20) -> list[asyncpg.Record]:
+        return list(
+            await self.pool.fetch(
+                "select * from public.fc_dispatch_jobs order by job_id desc limit $1", max(1, min(100, limit))
+            )
+        )
+
+    async def get_job_items(self, job_id: int) -> list[asyncpg.Record]:
+        return list(
+            await self.pool.fetch(
+                """
+                select i.*, s.recipient_name, s.recipient_phone, s.tracking_no as shipment_tracking_no,
+                       s.status as shipment_status, s.dispatch_status as shipment_dispatch_status
+                  from public.fc_dispatch_job_items i
+                  left join public.fc_shipments s on s.shipment_id = i.shipment_id
+                 where i.job_id = $1
+                 order by i.id
+                """,
+                job_id,
+            )
+        )
+
+    async def pending_job_items(self, job_id: int) -> list[asyncpg.Record]:
+        return list(
+            await self.pool.fetch(
+                """
+                select * from public.fc_dispatch_job_items
+                 where job_id = $1
+                   and (status = 'PENDING'
+                        or (status = 'FAILED' and (next_retry_at is null or next_retry_at <= now())))
+                 order by id
+                """,
+                job_id,
+            )
+        )
+
+    async def reset_failed_job_items(self, job_id: int) -> int:
+        rows = await self.pool.fetch(
+            """
+            update public.fc_dispatch_job_items
+               set status = 'PENDING', next_retry_at = null, updated_at = now()
+             where job_id = $1 and status in ('FAILED', 'REFUSED', 'SKIPPED')
+            returning id
+            """,
+            job_id,
+        )
+        await self.pool.execute(
+            "update public.fc_dispatch_jobs set status = 'RUNNING', finished_at = null where job_id = $1 and status in ('DONE','PARTIAL','FAILED')",
+            job_id,
+        )
+        return len(rows)
+
+    # ------------------------------------------------------------ 반품 큐
+    async def insert_return_queue(self, rows: list[dict[str, Any]]) -> int:
+        added = 0
+        for r in rows:
+            sku = await self.pool.fetchval(
+                "select sku from public.fc_items where cafe24_variant_code = $1",
+                r.get("cafe24_variant_code") or None,
+            )
+            res = await self.pool.execute(
+                """
+                insert into public.fc_return_queue (
+                  store_id, source, order_id, order_item_id, sku, product_name, qty,
+                  claim_code, cafe24_item_status, status, payload
+                ) values ('FIXCON_CAFE24', 'CAFE24_CLAIM', $1, $2, $3, $4, $5, $6, $7, 'OPEN', $8::jsonb)
+                on conflict (coalesce(order_item_id, ''), coalesce(claim_code, '')) where status = 'OPEN' do nothing
+                """,
+                r.get("order_id"), r.get("order_item_id"), sku, r.get("product_name") or "",
+                int(r.get("qty") or 1), r.get("claim_code") or "", r.get("cafe24_item_status") or "",
+                jsonable(r),
+            )
+            if res.endswith(" 1"):
+                added += 1
+        return added
+
+    # ------------------------------------------------------------ WMS 사용자 권한
+    async def wms_user_permissions(self, user_id: str) -> dict[str, Any] | None:
+        row = await self.pool.fetchrow(
+            """
+            select user_id::text as user_id, email, display_name, is_admin, can_outbound, can_inbound,
+                   can_print_label, can_adjust_stock, can_manage_products, is_active
+              from public.user_permissions where user_id = $1::uuid
+            """,
+            user_id,
+        )
+        return dict(row) if row else None
+
+    # ------------------------------------------------------------ 자동 배송완료 / 대조
+    async def list_order_ids_by_item_status(self, statuses: list[str], limit: int = 100) -> list[str]:
+        rows = await self.pool.fetch(
+            """
+            select distinct order_id from public.fc_order_items
+             where cafe24_item_status = any($1::text[])
+             order by order_id limit $2
+            """,
+            statuses, limit,
+        )
+        return [r["order_id"] for r in rows]
+
+    async def update_items_cafe24_status(self, order_id: str, status: str) -> None:
+        await self.pool.execute(
+            "update public.fc_order_items set cafe24_item_status = $2, updated_at = now() where order_id = $1",
+            order_id, status,
+        )
+
+    async def reconcile_stock_mismatches(self) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """
+            with ser as (
+              select sku,
+                     count(*) filter (where status = 'IN_STOCK') as in_stock,
+                     count(*) filter (where status = 'RESERVED') as boxed,
+                     count(*) filter (where status = 'DISCARDED') as discarded
+                from public.fc_serials group by sku
+            ), bind as (
+              select s.sku, count(*) as active_bind
+                from public.fc_shipment_serials ss
+                join public.fc_serials s on s.serial_no = ss.serial_no
+               where ss.released_at is null and s.status = 'RESERVED'
+               group by s.sku
+            )
+            select st.sku, st.in_stock_qty, coalesce(ser.in_stock, 0) as ser_in_stock,
+                   st.boxed_qty, coalesce(ser.boxed, 0) as ser_boxed,
+                   st.discarded_qty, coalesce(ser.discarded, 0) as ser_discarded,
+                   st.unlabeled_qty, coalesce(bind.active_bind, 0) as active_bind
+              from public.fc_item_stock st
+              left join ser on ser.sku = st.sku
+              left join bind on bind.sku = st.sku
+             where st.in_stock_qty <> coalesce(ser.in_stock, 0)
+                or st.boxed_qty <> coalesce(ser.boxed, 0)
+                or st.discarded_qty <> coalesce(ser.discarded, 0)
+                or coalesce(ser.boxed, 0) <> coalesce(bind.active_bind, 0)
+            """
+        )
+        return [dict(r) for r in rows]
 
     # ------------------------------------------------------------ 로그
     async def log(self, entry: LogEntry) -> None:

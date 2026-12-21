@@ -1,0 +1,9 @@
+{
+  "name": "fixcon-wms",
+  "private": true,
+  "type": "module",
+  "description": "픽스콘 도매 전용 출고 검수·고유번호 라벨·합포장 박스 WMS (정적 웹앱)",
+  "scripts": {
+    "test": "node test/run-all.mjs"
+  }
+}

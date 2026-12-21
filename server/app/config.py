@@ -90,16 +90,39 @@ class Settings:
     wms_supabase_secret_key: str = ""
     wms_allowed_origins: tuple[str, ...] = ("https://ajh080808-stack.github.io",)
 
-    # 발송처리(1단계에서는 스위치·기본값만)
+    # 발송처리
     dispatch_enabled: bool = True
     dispatch_dry_run: bool = True
+    dispatch_retry_interval_sec: int = 120
+    dispatch_max_attempts: int = 5
+    dispatch_shipping_status: str = "shipping"
+    dispatch_shipping_company_code: str = "0004"
 
-    # 재고 push(1단계에서는 스위치·기본값만)
+    # 재고 push
     fc_stock_push_dry_run: bool = True
     fc_stock_drop_block_from: int = 5
     fc_stock_drop_block_delta: int = 10
+    fc_outbox_interval_sec: int = 2
+    fc_outbox_batch: int = 10
+    fc_outbox_max_attempts: int = 5
+    fc_outbox_max_backoff_sec: int = 300
 
-    # 합포장·마감시각(1단계에서는 설정값만)
+    # 워커 주기·초기 지연
+    worker_initial_delay_sec: int = 20
+    fc_return_sync_interval_sec: int = 300
+    fc_reconcile_hour: int = 3
+    fc_reconcile_minute: int = 30
+    fc_reconcile_initial_delay_sec: int = 600
+
+    # 카페24 자동 배송완료 (N30 -> N40)
+    cafe24_auto_delivered_enabled: bool = False
+    cafe24_auto_delivered_dry_run: bool = True
+    cafe24_auto_delivered_interval_sec: int = 1800
+    cafe24_auto_delivered_max_age_days: int = 21
+    cafe24_auto_delivered_grace_min: int = 120
+    cafe24_auto_delivered_logen_code: str = "0004"
+
+    # 합포장·마감시각
     fc_merge_auto: bool = True
     fc_cutoff_hour: int = 19
 
@@ -158,9 +181,28 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         ),
         dispatch_enabled=_env_bool("DISPATCH_ENABLED", True),
         dispatch_dry_run=_env_bool("DISPATCH_DRY_RUN", True),
+        dispatch_retry_interval_sec=_env_int("DISPATCH_RETRY_INTERVAL_SEC", 120),
+        dispatch_max_attempts=_env_int("DISPATCH_MAX_ATTEMPTS", 5),
+        dispatch_shipping_status=_env("DISPATCH_SHIPPING_STATUS", "shipping"),
+        dispatch_shipping_company_code=_env("DISPATCH_SHIPPING_COMPANY_CODE", "0004"),
         fc_stock_push_dry_run=_env_bool("FC_STOCK_PUSH_DRY_RUN", True),
         fc_stock_drop_block_from=_env_int("FC_STOCK_DROP_BLOCK_FROM", 5),
         fc_stock_drop_block_delta=_env_int("FC_STOCK_DROP_BLOCK_DELTA", 10),
+        fc_outbox_interval_sec=_env_int("FC_OUTBOX_INTERVAL_SEC", 2),
+        fc_outbox_batch=_env_int("FC_OUTBOX_BATCH", 10),
+        fc_outbox_max_attempts=_env_int("FC_OUTBOX_MAX_ATTEMPTS", 5),
+        fc_outbox_max_backoff_sec=_env_int("FC_OUTBOX_MAX_BACKOFF_SEC", 300),
+        worker_initial_delay_sec=_env_int("WORKER_INITIAL_DELAY_SEC", 20),
+        fc_return_sync_interval_sec=_env_int("FC_RETURN_SYNC_INTERVAL_SEC", 300),
+        fc_reconcile_hour=_env_int("FC_RECONCILE_HOUR", 3),
+        fc_reconcile_minute=_env_int("FC_RECONCILE_MINUTE", 30),
+        fc_reconcile_initial_delay_sec=_env_int("FC_RECONCILE_INITIAL_DELAY_SEC", 600),
+        cafe24_auto_delivered_enabled=_env_bool("CAFE24_AUTO_DELIVERED_ENABLED", False),
+        cafe24_auto_delivered_dry_run=_env_bool("CAFE24_AUTO_DELIVERED_DRY_RUN", True),
+        cafe24_auto_delivered_interval_sec=_env_int("CAFE24_AUTO_DELIVERED_INTERVAL_SEC", 1800),
+        cafe24_auto_delivered_max_age_days=_env_int("CAFE24_AUTO_DELIVERED_MAX_AGE_DAYS", 21),
+        cafe24_auto_delivered_grace_min=_env_int("CAFE24_AUTO_DELIVERED_GRACE_MIN", 120),
+        cafe24_auto_delivered_logen_code=_env("CAFE24_AUTO_DELIVERED_LOGEN_CODE", "0004"),
         fc_merge_auto=_env_bool("FC_MERGE_AUTO", True),
         fc_cutoff_hour=_env_int("FC_CUTOFF_HOUR", 19),
         cafe24=cafe24,

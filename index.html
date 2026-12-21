@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0e1419" />
+<meta name="description" content="픽스콘 출고 검수 · 고유번호 라벨 · 합포장 박스 스캔" />
+<title>픽스콘 출고 검수</title>
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
+<link rel="stylesheet" href="assets/styles.css?v=20261221a" />
+</head>
+<body class="auth-locked">
+
+<div class="auth-gate" id="authGate">
+  <div class="auth-card">
+    <div class="auth-head">
+      <svg class="brand-mark auth-mark" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 8.2 12 3l9 5.2v7.6L12 21l-9-5.2V8.2Z" />
+        <path d="M3 8.2 12 13.4l9-5.2M12 13.4V21" />
+      </svg>
+      <div>
+        <div class="auth-word">픽스콘</div>
+        <div class="auth-sub-word">출고 검수</div>
+      </div>
+    </div>
+    <form id="authForm" novalidate>
+      <label class="field"><span>이메일</span>
+        <input id="authEmail" class="input" type="email" inputmode="email" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="name@fixcon.co.kr" />
+      </label>
+      <label class="field"><span>비밀번호</span>
+        <input id="authPass" class="input" type="password" autocomplete="current-password" placeholder="비밀번호" />
+      </label>
+      <div class="auth-error" id="authError" hidden></div>
+      <button class="btn primary auth-submit" id="authSubmit" type="submit">로그인</button>
+    </form>
+    <p class="auth-foot">픽스콘 사내 계정으로만 사용할 수 있습니다. 계정과 권한은 관리자에게 요청하세요.</p>
+  </div>
+</div>
+
+<header class="appbar">
+  <div class="brand" id="brandHome" role="button" tabindex="0" aria-label="출고 검수로 이동">
+    <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 8.2 12 3l9 5.2v7.6L12 21l-9-5.2V8.2Z" />
+      <path d="M3 8.2 12 13.4l9-5.2M12 13.4V21" />
+    </svg>
+    <span class="brand-word">픽스콘</span>
+    <span class="brand-divider"></span>
+    <span class="brand-sub">출고 검수</span>
+  </div>
+  <div class="appbar-right">
+    <button class="btn small ghost on-dark" id="btnGuide" type="button" title="탭별 조작법과 예외 대처를 언제든 엽니다">사용 가이드</button>
+    <span class="conn-chip" id="connChip" title="데이터 연결 상태">확인 중</span>
+    <div class="user-chip" id="userChip" hidden>
+      <div class="uc-text">
+        <b id="userName">-</b>
+        <span class="mono" id="userEmail">-</span>
+      </div>
+      <button class="icon-btn on-dark" id="btnLogout" title="로그아웃" aria-label="로그아웃">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M10 8l-4 4 4 4M6 12h9"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs" aria-label="주요 화면">
+  <button class="tab active" data-view="outbound" data-perm="can_outbound" type="button">출고 검수</button>
+  <button class="tab" data-view="inbound" data-perm="can_inbound" type="button">입고</button>
+  <button class="tab" data-view="labels" data-perm="can_print_label" type="button">라벨 인쇄</button>
+  <button class="tab" data-view="stock" type="button">재고</button>
+  <button class="tab" data-view="returns" data-perm="can_outbound" type="button">고유번호·반품</button>
+  <button class="tab" data-view="logs" type="button">입출고 내역</button>
+  <button class="tab" data-view="accounts" data-perm="is_admin" type="button" hidden>계정·권한</button>
+  <button class="tab" data-view="settings" type="button">설정</button>
+</nav>
+
+<main class="main">
+
+  <!-- ======================= 출고 검수 ======================= -->
+  <section class="view" id="view-outbound" aria-label="출고 검수">
+    <div class="kpi-row">
+      <div class="kpi-set" id="outKpi">
+        <button class="kpi" type="button" data-filter="wait_tracking"><b id="kpiWait">0</b><span>송장 대기</span></button>
+        <button class="kpi" type="button" data-filter="open"><b id="kpiOpen">0</b><span>합포장 가능(OPEN)</span></button>
+        <button class="kpi" type="button" data-filter="packed"><b id="kpiPacked">0</b><span>출고 완료·발송 대기</span></button>
+        <button class="kpi" data-filter="error" type="button"><b id="kpiError">0</b><span>발송 실패·예외</span></button>
+      </div>
+      <div class="kpi-side">
+        <button class="btn small" id="btnOrderRefresh" type="button" title="최근 3시간 주문을 카페24에서 다시 읽어옵니다">주문 새로고침</button>
+        <button class="btn small primary" id="btnDispatchAll" type="button" title="출고 완료(PACKED) 박스를 카페24로 일괄 발송처리">일괄 카페24 발송처리</button>
+        <button class="btn small ghost" id="btnDispatchJobs" type="button">발송결과 보기</button>
+      </div>
+    </div>
+
+    <div class="warn-box" id="unpickPanel" hidden></div>
+    <div class="error-box" id="manualPanelBox" hidden></div>
+
+    <div class="toolbar wrap">
+      <div class="toolbar-left">
+        <button class="btn small" id="btnLogenExcel" type="button">로젠 엑셀 받기</button>
+        <button class="btn small" id="btnTrackingPaste" type="button">송장번호 일괄 입력</button>
+        <input id="outSearch" class="input" type="search" placeholder="수하인, 송장 끝 4자리, 주문번호" aria-label="박스 검색" />
+        <div class="ol-chips" id="outChips" role="tablist"></div>
+      </div>
+      <div class="toolbar-right">
+        <span class="dim small" id="outCount"></span>
+        <button class="btn ghost small" id="btnOutRefresh" type="button">새로고침</button>
+      </div>
+    </div>
+
+    <div id="boxList" class="fixcon-boxlist"></div>
+    <div id="manualListWrap" hidden style="margin-top:14px">
+      <h2 class="panel-title" style="margin-bottom:8px">수동 출고 대상 (퀵배송 · 방문 수령 · 픽스콘 자체배송)</h2>
+      <p class="muted" style="margin-bottom:10px">이 주문들은 로젠 박스(송장) 흐름이 아닙니다. 재고는 예약되어 있으니 직접 전달·퀵·방문 수령으로 처리하세요.</p>
+      <div id="manualList" class="manual-list"></div>
+    </div>
+  </section>
+
+  <!-- ======================= 입고 ======================= -->
+  <section class="view" id="view-inbound" hidden aria-label="입고">
+    <div class="in-grid">
+      <div class="in-col">
+        <div class="panel panel-pad">
+          <div class="panel-head">
+            <h2 class="panel-title">품목 선택</h2>
+            <span class="dim small" id="inSelectedInfo"></span>
+          </div>
+          <div class="toolbar-left" style="margin-bottom:8px">
+            <select id="inCategory" class="select" aria-label="대분류"></select>
+            <input id="inSearch" class="input" type="search" placeholder="SKU · 품목명 검색" aria-label="입고 품목 검색" />
+          </div>
+          <div class="table-wrap"><table class="table" id="inItemTable"></table></div>
+          <div id="inPager" class="pager"></div>
+        </div>
+      </div>
+      <div class="in-col">
+        <div class="panel panel-pad">
+          <div class="panel-head"><h2 class="panel-title">고유번호 발급·입고</h2></div>
+          <div class="kv" id="inChosen"></div>
+          <div class="form-grid" style="margin-top:10px">
+            <label class="field"><span>수량</span><input id="inQty" class="input mono" type="number" min="1" max="500" value="1" /></label>
+            <label class="field span2"><span>메모 (선택)</span><input id="inNote" class="input" type="text" placeholder="예: 12월 21일 입고" /></label>
+          </div>
+          <div class="form-actions"><button class="btn primary" id="btnInSubmit" type="button">고유번호 발급·입고</button></div>
+          <div id="inResult" class="fixcon-result" hidden></div>
+        </div>
+        <div class="panel panel-pad">
+          <div class="panel-head"><h2 class="panel-title">최근 입고 내역</h2></div>
+          <div id="inRecent" class="recent-list"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 라벨 인쇄 ======================= -->
+  <section class="view" id="view-labels" hidden aria-label="라벨 인쇄">
+    <div class="panel panel-pad">
+      <div class="panel-head"><h2 class="panel-title">라벨 인쇄 설정</h2><span class="dim small" id="labelSettingInfo"></span></div>
+      <div class="form-grid">
+        <label class="field"><span>라벨 규격</span><select id="lblPreset" class="select"></select></label>
+        <label class="field"><span>시작 칸</span><input id="lblStart" class="input mono" type="number" min="1" value="1" /></label>
+        <label class="field"><span>코드 형식</span><select id="lblFormat" class="select"><option value="qr">QR</option><option value="code128">Code128</option></select></label>
+      </div>
+      <p class="dim small" style="margin-top:8px">규격·0.2mm 위치 보정·시작 칸·품목 경계 구분 라벨은 인쇄 화면 안에서도 바꿀 수 있습니다. 도면 미리보기의 칸을 누르면 그 칸이 시작 칸이 됩니다.</p>
+    </div>
+
+    <div class="out-grid" style="margin-top:14px">
+      <div class="out-main">
+        <div class="panel panel-pad">
+          <div class="panel-head">
+            <h2 class="panel-title">미출력 고유번호</h2>
+            <div class="toolbar-left">
+              <button class="btn small ghost" id="btnUnprintedAll" type="button">전체 1매씩</button>
+              <button class="btn small ghost" id="btnUnprintedRefresh" type="button">새로고침</button>
+            </div>
+          </div>
+          <div class="toolbar-left" style="margin-bottom:8px">
+            <input id="unprintedSearch" class="input" type="search" placeholder="SKU · 품목명 검색" aria-label="미출력 검색" />
+            <span class="dim small" id="unprintedInfo"></span>
+          </div>
+          <div id="unprintedList" class="fixcon-group-list"></div>
+          <div class="form-actions"><button class="btn primary" id="btnPrintSelected" type="button">선택분 라벨 인쇄</button></div>
+        </div>
+      </div>
+      <div class="out-side">
+        <div class="panel panel-pad">
+          <div class="panel-head"><h2 class="panel-title">재출력 (REPRINT)</h2></div>
+          <label class="field"><span>이미 인쇄한 고유번호 (줄바꿈·쉼표 구분)</span>
+            <textarea id="reprintInput" class="input mono" rows="3" placeholder="FC000123459"></textarea>
+          </label>
+          <div class="form-actions"><button class="btn" id="btnReprint" type="button">재출력 라벨 열기</button></div>
+        </div>
+        <div class="panel panel-pad" style="margin-top:14px">
+          <div class="panel-head"><h2 class="panel-title">최근 라벨 배치</h2><button class="btn small ghost" id="btnBatchRefresh" type="button">새로고침</button></div>
+          <div id="batchList" class="fixcon-batch-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel panel-pad" style="margin-top:14px">
+      <div class="panel-head"><h2 class="panel-title">초기 벌크 부착 진척</h2><span class="dim small" id="convInfo"></span></div>
+      <div id="convProgress" class="stat-strip"></div>
+      <div class="toolbar-left" style="margin:8px 0">
+        <select id="convFilter" class="select" aria-label="진척 품목 필터">
+          <option value="todo">전환 미완료 품목</option>
+          <option value="unlabeled">미부착 수량 있는 품목</option>
+          <option value="all">전체 품목 (전환완료 포함)</option>
+        </select>
+        <input id="convSearch" class="input" type="search" placeholder="SKU · 품목명 검색" aria-label="진척 검색" />
+        <span class="dim small" id="convCount"></span>
+      </div>
+      <div class="table-wrap"><table class="table" id="convTable"></table></div>
+      <div id="convPager" class="pager"></div>
+      <div class="warn-box" id="auditPending" hidden style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <!-- ======================= 재고 ======================= -->
+  <section class="view" id="view-stock" hidden aria-label="재고">
+    <div class="stat-strip" id="stockStats"></div>
+    <div class="stock-filterbar" aria-label="재고 필터">
+      <select id="stockCategory" class="select sf-select" aria-label="대분류"></select>
+      <select id="stockPart" class="select sf-select" aria-label="부품군"></select>
+      <select id="stockMigration" class="select sf-select" aria-label="전환 상태">
+        <option value="">전환 상태 전체</option>
+        <option value="UNLABELED">미착수(UNLABELED)</option>
+        <option value="AUDITED">실사완료(AUDITED)</option>
+        <option value="LABELING">부착중(LABELING)</option>
+        <option value="CONVERTED">전환완료(CONVERTED)</option>
+      </select>
+      <label class="sf-check"><input type="checkbox" id="stockOnlyStock" /> 재고 있음만</label>
+      <input id="stockSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="재고 검색" />
+      <button class="btn ghost small" id="btnStockReset" type="button">초기화</button>
+      <span class="sf-count" id="stockCount" aria-live="polite"></span>
+    </div>
+    <div class="table-wrap"><table class="table" id="stockTable"></table></div>
+    <div id="stockPager" class="pager"></div>
+  </section>
+
+  <!-- ======================= 고유번호·반품 ======================= -->
+  <section class="view" id="view-returns" hidden aria-label="고유번호·반품">
+    <div class="panel panel-pad">
+      <div class="panel-head">
+        <h2 class="panel-title">고유번호 스캔 · 이력 조회</h2>
+        <button class="btn small" id="btnReturnSync" type="button">반품 동기화</button>
+      </div>
+      <div class="work-scan">
+        <input id="retScanInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="고유번호 바코드를 스캔하세요 (FC…)" aria-label="고유번호 스캔" />
+        <button class="btn small" id="btnRetScanGo" type="button">조회</button>
+      </div>
+      <div class="scan-hint" id="retScanHint">스캔하면 품목·현재 상태·최근 출고·전체 이력 타임라인을 보여 줍니다.</div>
+    </div>
+    <div id="serialCard" class="fixcon-serial-card" hidden></div>
+    <div class="panel panel-pad" style="margin-top:14px">
+      <div class="panel-head"><h2 class="panel-title">반품 대기 큐</h2><span class="dim small" id="retQueueInfo"></span></div>
+      <div id="returnQueue" class="fixcon-queue"></div>
+    </div>
+  </section>
+
+  <!-- ======================= 입출고 내역 ======================= -->
+  <section class="view" id="view-logs" hidden aria-label="입출고 내역">
+    <div class="stat-strip" id="logStats"></div>
+    <div class="toolbar wrap">
+      <div class="toolbar-left">
+        <select id="logGroup" class="select" aria-label="구분">
+          <option value="">전체 구분</option>
+          <option value="inbound">입고·발행</option>
+          <option value="outbound">출고·스캔</option>
+          <option value="return">반품</option>
+          <option value="discard">폐기</option>
+          <option value="label">라벨</option>
+          <option value="adjust">조정·실사</option>
+        </select>
+        <input id="logFrom" class="input date" type="date" aria-label="시작일" />
+        <span class="dim">~</span>
+        <input id="logTo" class="input date" type="date" aria-label="종료일" />
+        <input id="logSearch" class="input" type="search" placeholder="고유번호, 주문, 송장, 작업자, 메모" aria-label="내역 검색" />
+        <button class="btn small" id="btnLogSearch" type="button">조회</button>
+        <button class="btn small ghost" id="btnLogToday" type="button">오늘</button>
+      </div>
+      <div class="toolbar-right">
+        <span class="dim small" id="logCount"></span>
+        <button class="btn small" id="btnLogCsv" type="button">CSV 다운로드</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table class="table" id="logTable"></table></div>
+    <div id="logPager" class="pager"></div>
+  </section>
+
+  <!-- ======================= 계정·권한 ======================= -->
+  <section class="view" id="view-accounts" hidden aria-label="계정·권한">
+    <div class="toolbar">
+      <div class="dim small" id="accountsMeta">직원별로 할 수 있는 일을 정합니다. 바꾸면 바로 저장됩니다.</div>
+      <div class="toolbar-right">
+        <button class="btn ghost" id="btnAccountsRefresh" type="button">새로고침</button>
+        <button class="btn primary" id="btnUserNew" type="button">직원 추가</button>
+      </div>
+    </div>
+    <div class="table-wrap"><table class="table perm-table" id="accountsTable"></table></div>
+  </section>
+
+  <!-- ======================= 설정 ======================= -->
+  <section class="view" id="view-settings" hidden aria-label="설정">
+    <div class="panel panel-pad">
+      <div class="panel-head"><h2 class="panel-title">기기 설정</h2></div>
+      <div class="setting-row"><div><div class="setting-label">효과음</div><div class="dim small">통과음, 경고음</div></div><label class="switch"><input type="checkbox" id="setSound" /><span></span></label></div>
+      <div class="setting-row"><div><div class="setting-label">볼륨</div><div class="dim small">0 에서 1</div></div><input type="range" id="setVolume" min="0" max="1" step="0.05" /></div>
+      <div class="setting-row"><div><div class="setting-label">스캔 입력 자동 포커스</div><div class="dim small">화면을 눌러도 스캔 입력창으로 돌아갑니다. 모바일에서는 끄는 편이 편합니다.</div></div><label class="switch"><input type="checkbox" id="setAutoFocus" /><span></span></label></div>
+      <div class="setting-row"><div><div class="setting-label">진동</div><div class="dim small">모바일에서 통과/오류를 진동으로 알립니다</div></div><label class="switch"><input type="checkbox" id="setVibe" /><span></span></label></div>
+      <div class="setting-row"><div><div class="setting-label">출고 완료 후 다음 박스 자동 열기</div><div class="dim small">대기 중인 다음 박스를 바로 불러옵니다</div></div><label class="switch"><input type="checkbox" id="setAutoNext" /><span></span></label></div>
+    </div>
+
+    <div class="panel panel-pad" style="margin-top:14px">
+      <div class="panel-head"><h2 class="panel-title">내 계정</h2><span class="dim small" id="myRoleInfo"></span></div>
+      <div class="kv" id="myAccount"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn" id="btnMyPassword" type="button">비밀번호 변경</button>
+        <button class="btn" id="btnTutorialAgain" type="button">사용 가이드 다시 보기</button>
+        <button class="btn ghost" id="btnMyLogout" type="button">로그아웃</button>
+      </div>
+    </div>
+
+    <div class="panel panel-pad" style="margin-top:14px" id="opsPanel" hidden>
+      <div class="panel-head"><h2 class="panel-title">운영 관리</h2><span class="conn-chip" id="connChip2">확인 중</span></div>
+      <div class="kv" id="dataInfo"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="btn small" id="btnGoAccounts" type="button">계정·권한 열기</button>
+        <button class="btn small" id="btnOpsOrderRefresh" type="button">주문 새로고침</button>
+        <button class="btn small" id="btnOpsReturnSync" type="button">반품 동기화</button>
+        <button class="btn small ghost" id="btnOpsHealth" type="button">연결 상태 다시 확인</button>
+      </div>
+    </div>
+
+    <div class="panel panel-pad" style="margin-top:14px">
+      <div class="panel-head"><h2 class="panel-title">정보</h2></div>
+      <div class="kv" id="appInfo"></div>
+    </div>
+  </section>
+
+</main>
+
+<nav class="tabbar" id="tabbar" aria-label="하단 메뉴">
+  <button class="tabbtn active" data-view="outbound" data-perm="can_outbound" type="button"><span class="tabbtn-label">출고</span></button>
+  <button class="tabbtn" data-view="inbound" data-perm="can_inbound" type="button"><span class="tabbtn-label">입고</span></button>
+  <button class="tabbtn" data-view="stock" type="button"><span class="tabbtn-label">재고</span></button>
+  <button class="tabbtn" data-view="returns" data-perm="can_outbound" type="button"><span class="tabbtn-label">반품</span></button>
+  <button class="tabbtn" id="btnMobileMenu" type="button" aria-haspopup="menu" aria-expanded="false"><span class="tabbtn-label">더보기</span></button>
+</nav>
+
+<div class="sheet-back" id="mobileMenu" hidden>
+  <div class="sheet" role="menu">
+    <button class="sheet-item" data-view-sheet="labels" data-perm="can_print_label" type="button">라벨 인쇄<span>고유번호 라벨 · 초기 벌크 부착 진척</span></button>
+    <button class="sheet-item" data-view-sheet="logs" type="button">입출고 내역<span>시리얼 타임라인 · CSV</span></button>
+    <button class="sheet-item" data-view-sheet="accounts" data-perm="is_admin" type="button" hidden>계정·권한<span>직원 추가, 권한, 비밀번호</span></button>
+    <button class="sheet-item" data-view-sheet="settings" type="button">설정<span>효과음, 내 계정, 운영 관리</span></button>
+    <button class="sheet-item" id="sheetGuide" type="button">사용 가이드<span>탭별 조작법 · 예외 대처</span></button>
+    <button class="sheet-item" id="sheetLogout" type="button">로그아웃</button>
+  </div>
+</div>
+
+<div id="flash" class="flash" aria-live="assertive"></div>
+<div id="modalRoot"></div>
+<div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
+
+<script src="assets/vendor/supabase.js"></script>
+<script src="assets/vendor/qrcode.min.js"></script>
+<script src="assets/vendor/jsbarcode.min.js"></script>
+<script src="assets/vendor/xlsx.full.min.js"></script>
+<script src="assets/config.js"></script>
+<script type="module" src="assets/app.js?v=20261221a"></script>
+</body>
+</html>

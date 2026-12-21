@@ -1,0 +1,8 @@
+# fixcon-sync 서버(15.165.217.182) root crontab 에 넣는 백업 스케줄 (매일 03:20 KST).
+# 설치: sudo cp /opt/fixcon-sync/server/deploy/fixcon-backup.cron /etc/cron.d/fixcon-backup
+#       (파일 끝에 빈 줄 필요, 소유자 root:root, 권한 644)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TZ=Asia/Seoul
+
+20 3 * * * ubuntu /opt/fixcon-sync/server/scripts/backup.sh >> /var/log/fixcon-backup.log 2>&1

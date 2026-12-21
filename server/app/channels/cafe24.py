@@ -282,6 +282,152 @@ class Cafe24Client:
             return body
         return {}
 
+    async def get_order_shipments(self, order_id: str) -> list[dict[str, Any]]:
+        """GET /admin/orders/{order_id}/shipments — 주문에 등록된 배송(송장) 목록."""
+        from ..parsers import normalize_cafe24_shipments
+
+        resp = await self._request("GET", f"/orders/{order_id}/shipments")
+        body = _safe_json(resp)
+        if resp.status_code >= 400:
+            raise Cafe24ApiError(resp.status_code, body)
+        return normalize_cafe24_shipments(body)
+
+    # ------------------------------------------------------------ 쓰기(발송처리)
+    def build_shipment_payload(
+        self,
+        order_id: str,
+        tracking_no: str,
+        order_item_codes: list[str],
+        *,
+        shipping_company_code: str = "0004",
+        status: str = "shipping",
+    ) -> dict[str, Any]:
+        """POST /admin/orders/{order_id}/shipments 바디(2026-12-17 아날로 운영 검증 형식)."""
+        request: dict[str, Any] = {
+            "tracking_no": tracking_no,
+            "shipping_company_code": shipping_company_code,
+            "status": status,
+        }
+        codes = [str(c).strip() for c in order_item_codes if str(c or "").strip()]
+        if codes:
+            request["order_item_code"] = codes
+        return {"shop_no": int(self.settings.shop_no or 1), "request": request}
+
+    async def create_order_shipment(
+        self, order_id: str, payload: dict[str, Any]
+    ) -> tuple[int, Any]:
+        """주문 배송 정보 등록(송장 등록 = 발송처리). 성공은 200/201."""
+        resp = await self._request("POST", f"/orders/{order_id}/shipments", json=payload)
+        return resp.status_code, _safe_json(resp)
+
+    async def create_shipments_batch(self, payload: dict[str, Any]) -> tuple[int, Any]:
+        """POST /admin/shipments 다중 발송처리(≤100건). 실패 시 호출 쪽이 건별로 fallback 한다."""
+        resp = await self._request("POST", "/shipments", json=payload)
+        return resp.status_code, _safe_json(resp)
+
+    async def update_order_shipment_status(
+        self,
+        order_id: str,
+        shipping_code: str,
+        *,
+        status: str = "shipped",
+        shop_no: int | None = None,
+    ) -> tuple[int, Any]:
+        """PUT /admin/orders/{order_id}/shipments/{shipping_code} — 배송 상태 변경(자동 배송완료)."""
+        payload = {
+            "shop_no": int(shop_no if shop_no is not None else (self.settings.shop_no or 1)),
+            "request": {"status": status},
+        }
+        resp = await self._request(
+            "PUT",
+            f"/orders/{order_id}/shipments/{quote(str(shipping_code), safe='')}",
+            json=payload,
+        )
+        return resp.status_code, _safe_json(resp)
+
+    # ------------------------------------------------------------ 재고 반영(실제 PUT)
+    async def get_variant_inventory(self, product_no: str, variant_code: str) -> int | None:
+        inv = await self.get_variant_inventory_detail(product_no, variant_code)
+        if inv is not None and inv.get("quantity") is not None:
+            try:
+                return int(inv["quantity"])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def build_inventory_payload(self, target_qty: int, current: dict[str, Any] | None = None) -> dict[str, Any]:
+        """품목 재고 수정 바디. 현재 재고 상세 값을 그대로 되돌려 보내 설정 초기화를 막는다."""
+        request: dict[str, Any] = {}
+        if current:
+            for key in ("use_inventory", "important_inventory", "inventory_control_type",
+                        "display_soldout", "safety_inventory", "origin_code"):
+                value = current.get(key)
+                if value is not None and value != "":
+                    request[key] = value
+        request.setdefault("use_inventory", "T")
+        request["quantity"] = max(0, int(target_qty))
+        return {"shop_no": int(self.settings.shop_no or 1), "request": request}
+
+    async def push_stock(
+        self, product_no: str, variant_code: str, target_qty: int, *, dry_run: bool
+    ) -> dict[str, Any]:
+        """가용 수량 PUT. dry_run 이면 GET 조회만 하고 보냈다면 보낼 바디를 돌려준다."""
+        if not variant_code:
+            return {"ok": False, "permanent": True, "message": "카페24 품목(variant_code) 누락"}
+        if dry_run:
+            before = None
+            try:
+                before = await self.get_variant_inventory(product_no, variant_code)
+            except Exception:
+                before = None
+            payload = self.build_inventory_payload(target_qty)
+            return {
+                "ok": True, "dry_run": True,
+                "message": f"DRY_RUN: 신규 {target_qty} / 채널 현재 {before} (PUT 생략)",
+                "request": payload,
+            }
+        payload: dict[str, Any] | None = None
+        try:
+            current = None
+            try:
+                current = await self.get_variant_inventory_detail(product_no, variant_code)
+            except Exception:
+                current = None
+            payload = self.build_inventory_payload(target_qty, current)
+            before = None
+            if current is not None and current.get("quantity") is not None:
+                try:
+                    before = int(current["quantity"])
+                except (TypeError, ValueError):
+                    before = None
+            resp = await self._request(
+                "PUT", f"/products/{product_no}/variants/{variant_code}/inventories", json=payload
+            )
+            body = _safe_json(resp)
+            ok = 200 <= resp.status_code < 300
+            permanent = resp.status_code in {400, 401, 403, 404, 405, 409, 422}
+            after = None
+            if isinstance(body, dict):
+                inv = body.get("inventory") or body.get("resource")
+                if isinstance(inv, dict) and inv.get("quantity") is not None:
+                    try:
+                        after = int(inv["quantity"])
+                    except (TypeError, ValueError):
+                        after = None
+            message = f"{before} → {after} (목표 {target_qty})" if ok else error_summary(body)
+            return {
+                "ok": ok, "http_status": resp.status_code, "permanent": permanent,
+                "message": message, "request": payload, "response": body, "after": after,
+            }
+        except httpx.HTTPError as exc:
+            return {"ok": False, "message": f"네트워크 오류: {exc}", "request": payload}
+        except Cafe24AuthError as exc:
+            permanent = "refresh_token 이 없습니다" in str(exc)
+            return {"ok": False, "permanent": permanent, "message": f"인증 실패: {exc}", "request": payload}
+        except Cafe24ApiError as exc:
+            return {"ok": False, "http_status": exc.status, "permanent": exc.permanent,
+                    "message": str(exc), "request": payload, "response": exc.body}
+
     async def list_orders(
         self,
         start: datetime,

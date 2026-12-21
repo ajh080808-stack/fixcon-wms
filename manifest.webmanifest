@@ -1,0 +1,19 @@
+{
+  "name": "픽스콘 출고 검수",
+  "short_name": "픽스콘",
+  "description": "픽스콘 바코드 입출고 및 오배송 방지 검수 시스템",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eef0f3",
+  "theme_color": "#0e1419",
+  "icons": [
+    {
+      "src": "assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
