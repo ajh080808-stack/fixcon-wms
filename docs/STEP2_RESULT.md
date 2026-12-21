@@ -48,15 +48,17 @@
 - 검증 중 생성된 테스트 데이터(시리얼 14개·입고 12건·라벨 배치 11건·박스 바인딩 8건)는 검증 후 **정리해 초기 기준 상태로 복구**했다: `fc_serials 0`, `fc_item_stock` 미부착 39,651 / 창고 0 / 박스 0 / 예약 124 (poller 가 만든 실제 주문 예약), `fc_order_items` boxed 0.
 - 라이브 DB 상태(검증·정리 후): `fc_items 2,776`, `fc_item_stock 2,776`, `fc_orders 21`, `fc_order_items 73`, `fc_shipments 19`(모두 OPEN — 정리 시점), `fc_shipment_orders(활성) 20`, `fc_stock_outbox 87`, `fc_return_queue 0`, `fc_dispatch_jobs 0`, `user_permissions 1`(관리자 6권한 true).
 
-## 5. 배포
+## 5. 배포 — 라이브 확인 완료
 
-- GitHub 저장소 `ajh080808-stack/fixcon-wms` `main` 브랜치에 웹앱 + 최신 `server/` + 문서 푸시.
-- GitHub Pages 주소: `https://ajh080808-stack.github.io/fixcon-wms/` — **활성화 상태는 푸시 후 확인 필요** (1단계에서 GitHub App 토큰으로 Pages API 활성화 시 403). Pages 가 꺼져 있으면 사용자가 저장소 Settings → Pages → Deploy from a branch → `main` / `(root)` 로 켜야 라이브 접속이 된다.
-- 서버 `.env` `WMS_ALLOWED_ORIGINS` 에 `https://ajh080808-stack.github.io` 등록돼 있어 Pages 도메인에서 WMS API 호출 가능. Supabase CORS 는 전체 허용.
+- GitHub 저장소 `ajh080808-stack/fixcon-wms` `main` 브랜치에 웹앱 + 최신 `server/` + 문서 푸시 (`705c1ac..ea3960c`).
+- **GitHub Pages 활성 상태 확인** (`source: main /`, `https_enforced: true`, `status: built`) → 라이브 주소 **`https://ajh080808-stack.github.io/fixcon-wms/`** HTTP 200, `index.html`·`assets/app.js` sha256 로컬과 동일.
+- **라이브 실접속 검증** (`tools/live_verify.py`, 읽기 전용): `evidence/live_verify_report.json` + `evidence/live-desktop-*.png`·`live-mobile-*.png`. 로그인→4단계 튜토리얼→출고 검수(박스 21개·송장 대기 21)→사용 가이드(10섹션)→재고(2,776품목·80행)→설정 health(`연결됨 · 안전모드`, 워커 5종, DRY_RUN 켜짐)→모바일 390px(overflow 0, 하단 탭바). `page_errors: []`, `console_errors: []`.
+- 서버 `.env` `WMS_ALLOWED_ORIGINS` 에 `https://ajh080808-stack.github.io` 등록돼 Pages 도메인에서 WMS API 호출 가능함을 라이브 화면에서 확인. Supabase CORS 전체 허용.
+- Pages API 로 쓰기(활성화)는 GitHub App 토큰 권한 밖(403)이지만 Pages 는 이미 켜져 있어 쓰기 작업은 필요 없었다.
 
 ## 6. 다음 단계(실전 테스트·커트오버) 전 확인 필요
 
-1. GitHub Pages 활성화(위) 및 `https://ajh080808-stack.github.io/fixcon-wms/` 실접속 확인.
+1. ~~GitHub Pages 활성화 및 라이브 접속 확인~~ — 완료(§5).
 2. 현장 바코드 스캐너가 2D(QR)를 지원하는지 — 미지원이면 12×12 아이라벨은 1D(Code128)가 스캔이 어려우니 열전사(Code128/QR) 또는 2D 스캐너로 전환. QR은 2D 스캐너/스마트폰 카메라 앱으로 확인.
 3. 실제 주문 몇 건(소량)으로 카페24 발송처리 N30(shipping)·N40(배송완료) 상태 반영, 재고 push 왕복을 **DRY_RUN 해제 전에** 테스트 주문/테스트 스토어로 먼저 검증.
 4. `DRY_RUN=false` 전환 시점과 범위(재고 push → 발송처리 → 자동 배송완료 순), 자동 배송완료는 `CAFE24_AUTO_DELIVERED_ENABLED=true` + `DRY_RUN=false` 로 별도 켜기.
