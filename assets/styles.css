@@ -2219,8 +2219,9 @@ div.fc-kpi:hover { border-color: var(--line); }
 @media print {
   @page { size: A4; margin: 10mm; }
   html, body { background: #fff !important; }
-  body > *:not(#printRoot) { display: none !important; }
-  .print-root { display: block !important; }
+  body:not(.label-open) > *:not(#printRoot) { display: none !important; }
+  body:not(.label-open) .print-root { display: block !important; }
+  body.label-open .print-root { display: none !important; }
   .print-sheet { page-break-inside: avoid; break-inside: avoid; }
 }
 
