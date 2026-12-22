@@ -851,6 +851,9 @@ body.label-open { overflow: hidden; }
 .lv-empty { background: #fff; border: 1px dashed #c3cad2; padding: 28px 34px; color: var(--muted); font-size: 13px; }
 
 .label-page { position: relative; box-sizing: border-box; background: #fff; display: flex; flex-wrap: wrap; align-content: flex-start; box-shadow: 0 1px 4px rgba(15, 21, 27, 0.18); }
+.label-page.lv-page-off { display: none !important; }
+.label-page.exact .label-grid { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.label-page:not(.exact) .label-grid { display: block; }
 .page-tag { position: absolute; top: -17px; left: 0; font-family: var(--mono); font-size: 11px; color: #5f6a75; }
 
 /* 규격이 정해진 시트(아이라벨 CL923·880). 칸 위치를 도면 수치(mm)로 직접 계산해 절대 배치하고,
@@ -868,7 +871,19 @@ body.label-open { overflow: hidden; }
   .label-slot.skipped::after { border-color: #aeb8c2; }
   .label-slot.start { outline: 0.7mm solid #2563eb; outline-offset: -0.35mm; z-index: 3; }
   .label-slot.start::before { content: '시작'; position: absolute; z-index: 4; left: 50%; bottom: 0; transform: translateX(-50%); background: #2563eb; color: #fff; font-size: 6px; font-weight: 700; line-height: 1; padding: 2px 3px; border-radius: 2px 2px 0 0; pointer-events: none; white-space: nowrap; }
+  .label-slot.boundary-covered { background: transparent; }
+  .label-slot.boundary-covered::after { display: none !important; }
+  .label-slot.bd-span2 { z-index: 2; }
 }
+
+/* 품목 경계(구분) 칸: 옅은 노란 바탕 + 진한 테두리, 풀네임을 자동 글자 크기로 꽉 채운다.
+   긴 이름은 인접 2칸 가로 병합(.bd-merge) 또는 1/2·2/2 이어쓰기(.bd-cont)로 잘림을 없앤다. */
+.lbl-boundary { position: absolute; left: 0; top: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.18mm; padding: 0.35mm 0.5mm; background: #fff4d6; border: 0.34mm solid #b45309; border-radius: 0.8mm; color: #3b2500; text-align: center; overflow: hidden; z-index: 2; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.lbl-boundary.bd-merge { border-radius: 1mm; }
+.lbl-bd-tag { font-size: var(--bd-tag, 3.4pt); font-weight: 800; line-height: 1.04; letter-spacing: 0.01em; color: #92400e; white-space: nowrap; flex: 0 0 auto; }
+.lbl-bd-sku { font-size: var(--bd-sku, 4.4pt); font-weight: 800; line-height: 1.04; letter-spacing: -0.01em; color: #5a3300; white-space: nowrap; flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.lbl-bd-name { font-size: var(--bd-name, 5.5pt); font-weight: 700; line-height: 1.13; color: #1f1400; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; letter-spacing: -0.015em; max-width: 100%; flex: 0 0 auto; }
+.lbl-bd-count { font-size: var(--bd-count, 5pt); font-weight: 800; line-height: 1.04; color: #7c2d12; white-space: nowrap; flex: 0 0 auto; }
 
 .label { box-sizing: border-box; background: #fff; border: 1px dashed #c2c9d1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.7mm; overflow: hidden; }
 .label.no-cut { border-color: transparent; }
@@ -884,7 +899,7 @@ body.label-open { overflow: hidden; }
 .lbl-tiny { max-width: 100%; font-size: 4pt; line-height: 1.12; font-weight: 700; color: #000; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .label.exact .lbl-tiny { width: calc(100% - 0.6mm); flex: 0 0 auto; }
 .lbl-tiny + .lbl-tiny { margin-top: 0.05mm; }
-.lbl-tiny-name { font-weight: 600; letter-spacing: -0.01em; }
+.lbl-tiny-name { font-weight: 600; letter-spacing: -0.01em; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--name-lines, 1); overflow: hidden; line-height: 1.12; }
 
 .lbl-code { width: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .lbl-code svg { max-width: 100%; }
@@ -919,7 +934,12 @@ body.label-open { overflow: hidden; }
   .label-page { break-inside: auto; page-break-inside: auto; }
   .label-page:not(.exact) { width: auto !important; height: auto !important; padding: 0 !important; box-shadow: none !important; }
   .label-page.exact { box-shadow: none !important; overflow: hidden !important; }
+  .label-page.lv-page-off { display: none !important; }
   .label-page:not(:last-child) { break-after: page; page-break-after: always; }
+  /* 특정 페이지만 인쇄: 보이는 쪽 중 마지막 쪽(.lv-last-on) 뒤에는 페이지 넘김을 넣지 않는다(백지 방지) */
+  .lv-paper.page-filtered .label-page { break-after: auto; page-break-after: auto; }
+  .lv-paper.page-filtered .label-page:not(.lv-page-off):not(.lv-last-on) { break-after: page; page-break-after: always; }
+  .lv-paper.page-filtered .label-page.lv-last-on { break-after: auto !important; page-break-after: auto !important; }
   .label { break-inside: avoid; page-break-inside: avoid; border-color: #c2c9d1 !important; }
   .label.no-cut { border-color: transparent !important; }
   .label-page.exact .label { break-inside: auto; page-break-inside: auto; outline: 0 !important; border: 0 !important; }
@@ -927,7 +947,12 @@ body.label-open { overflow: hidden; }
   .label-page.exact.cut .label-slot::after { display: block !important; border: 0.2mm dashed #9aa3ad !important; }
   /* 건너뛴 앞 칸에는 재단선까지 포함해 아무것도 찍지 않는다. */
   .label-page.exact.cut .label-slot.skipped::after { display: none !important; }
+  .label-page.exact.cut .label-slot.boundary-covered::after { display: none !important; }
   .label-slot.skipped { background: none !important; }
+  .lbl-boundary { background: #fff4d6 !important; border-color: #b45309 !important; color: #3b2500 !important; }
+  .lbl-bd-name, .lbl-bd-sku, .lbl-bd-count, .lbl-bd-tag { color: #1f1400 !important; }
+  .lbl-bd-tag { color: #92400e !important; }
+  .lbl-bd-count { color: #7c2d12 !important; }
   .label-slot.start { outline: 0 !important; }
   .label-slot.start::before { display: none !important; content: none !important; }
   .lbl-tiny { color: #000 !important; }
@@ -942,6 +967,51 @@ body.label-open { overflow: hidden; }
 .bulk-label-wrap input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--ink); cursor: pointer; }
 .bulk-label-wrap .bulk-qty { width: 78px; height: 34px; text-align: right; }
 .bulk-label-wrap tr.bulk-row-on { background: #eef4ff; }
+.bulk-split { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.bulk-split .select { height: 32px; font-size: 12.5px; padding: 0 24px 0 8px; width: auto; }
+#btnBulkIssue.queue-mode { background: #b45309; border-color: #b45309; color: #fff; }
+#btnBulkIssue.queue-mode:hover { background: #92400e; border-color: #92400e; }
+
+/* 대량 인쇄 대기 큐 */
+#bulkQueuePanel { scroll-margin-top: 88px; }
+.bulk-queue-list { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow: auto; margin-top: 8px; }
+.queue-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; background: #fff; }
+.queue-card.st-issued { border-color: #f0c674; background: #fffaf0; }
+.queue-card.st-printed { border-color: #b7dfc0; background: #f4fbf6; }
+.queue-card.st-failed { border-color: #e6a3a3; background: #fff5f5; }
+.qc-main { flex: 1; min-width: 0; }
+.qc-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13.5px; }
+.qc-title b { font-family: var(--mono); font-size: 13.5px; }
+.qc-meta { font-size: 12px; color: var(--ink-2); margin-top: 3px; }
+.qc-items { font-size: 11.5px; color: var(--muted); margin-top: 2px; word-break: keep-all; overflow-wrap: anywhere; }
+.qc-error { font-size: 11.5px; color: var(--err, #b91c1c); margin-top: 3px; font-weight: 600; }
+.qc-actions { flex: 0 0 auto; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 760px) {
+  .queue-card { flex-direction: column; align-items: stretch; }
+  .qc-actions { justify-content: stretch; }
+  .qc-actions .btn { flex: 1; white-space: nowrap; }
+}
+
+/* 라벨 화면 새 컨트롤 — 상단 경계 토글 · 사이드바 품목 목차 · 페이지 입력 */
+.lv-top-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: #d6dde4; background: #1d262e; border: 1px solid #3a444e; border-radius: var(--radius); padding: 0 9px; height: 34px; cursor: pointer; white-space: nowrap; user-select: none; }
+.lv-top-toggle input { width: 14px; height: 14px; accent-color: #fbbf24; }
+.lv-top-toggle:has(input:checked) { background: #3b2c0d; border-color: #b45309; color: #fde9c4; }
+#lvPageInput.invalid { border-color: #d92d20; box-shadow: 0 0 0 3px rgba(217, 45, 32, 0.12); }
+.lv-toc { border: 1px solid var(--line-soft); border-radius: var(--radius); max-height: 190px; overflow: auto; background: #fbfcfd; }
+.lv-toc-row { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; padding: 6px 7px; text-align: left; cursor: pointer; font-size: 11.5px; color: var(--ink-2); }
+.lv-toc-row:last-child { border-bottom: 0; }
+.lv-toc-row:hover { background: #eef4ff; }
+.lv-toc-row.on { background: #e2edff; }
+.lv-toc-row .t-pos { flex: 0 0 auto; font-size: 10.5px; font-weight: 700; color: #2563eb; white-space: nowrap; }
+.lv-toc-row .t-sku { flex: 0 0 auto; font-size: 10.5px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.lv-toc-row .t-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lv-toc-row .t-count { flex: 0 0 auto; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+@media (max-width: 1000px) {
+  .lv-bar { height: auto; flex: 0 0 auto; min-height: 56px; flex-wrap: wrap; padding: 6px 12px; row-gap: 6px; }
+  .lv-actions { flex-wrap: wrap; }
+  .lv-head { flex: 1 1 180px; }
+  .lv-head b { white-space: normal; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+}
 .bulk-guard { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 11px; font-size: 12.5px; margin: 0 0 8px; line-height: 1.5; }
 .bulk-guard.info { background: #eef4ff; border-color: #a9c3ef; color: #163a90; }
 .bulk-guard.warn { background: var(--warn-soft, #fff7e6); border-color: #f0d9a8; color: #7a4f00; }

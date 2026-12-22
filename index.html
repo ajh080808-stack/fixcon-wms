@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261222e" />
+<link rel="stylesheet" href="assets/styles.css?v=20261222f" />
 </head>
 <body class="auth-locked">
 
@@ -299,6 +299,7 @@
           <button class="btn small ghost" id="btnBulkClear" type="button">선택 해제</button>
           <button class="btn small" id="btnBulkOne" type="button" title="샘플·선반용으로 선택한 품목을 각 1매씩만 발급합니다">선택 품목 1매씩</button>
           <button class="btn small" id="btnBulkFull" type="button" title="선택한 품목의 미부착 수량을 전부 발급합니다">선택 품목 미부착 전량</button>
+          <label class="bulk-split" title="2,000장·500품목을 넘으면 이 단위로 배치를 자동 분할해 대기 큐를 만듭니다">분할 단위 <select id="bulkSplitUnit" class="select" aria-label="대량 배치 분할 단위"></select></label>
           <span class="bulk-info" id="bulkSummary" aria-live="polite">선택 0품목 · 총 0장 (아이라벨 880 기준 약 0페이지)</span>
         </div>
         <div class="bulk-guard" id="bulkGuardNote" hidden></div>
@@ -308,6 +309,17 @@
           <button class="btn primary" id="btnBulkIssue" type="button" disabled>선택분 일괄 발급 + 라벨 미리보기</button>
           <span class="dim small" id="bulkIssueStatus" aria-live="polite"></span>
         </div>
+      </div>
+
+      <div class="panel panel-pad" id="bulkQueuePanel" hidden style="margin-top:14px">
+        <div class="panel-head">
+          <div class="panel-head-title"><h2 class="panel-title">대량 인쇄 대기 큐</h2><span class="dim small" id="bulkQueueInfo"></span></div>
+          <div class="toolbar-left">
+            <button class="btn small ghost" id="btnQueueClear" type="button" title="대기 큐만 비웁니다. 이미 발급된 고유번호와 라벨 배치 기록은 그대로 남습니다">큐 비우기</button>
+          </div>
+        </div>
+        <div class="bulk-guard info" id="bulkQueueHint"></div>
+        <div id="bulkQueueList" class="bulk-queue-list"></div>
       </div>
 
       <div class="panel panel-pad" id="labelSettingsPanel">
@@ -501,6 +513,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261222d"></script>
+<script type="module" src="assets/app.js?v=20261222e"></script>
 </body>
 </html>

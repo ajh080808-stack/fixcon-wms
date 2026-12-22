@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {
   BULK_WARN_OVER, BULK_CONFIRM_OVER, BULK_HARD_MAX, BULK_MAX_ITEMS,
-  clampIssueQty, perPageFor, estimateBulkPages, presetShortName,
-  bulkFilterRows, buildBulkIssueItems, bulkSummary, stockFilterToBulk, newBulkRequestKey
+  clampIssueQty, clampSplitQty, perPageFor, estimateBulkPages, presetShortName,
+  bulkFilterRows, buildBulkIssueItems, bulkSummary, stockFilterToBulk, newBulkRequestKey,
+  splitBulkQueue, queueBatchToRpcItems, estimatePagesWithBoundary, BULK_SPLIT_OPTIONS, BULK_SPLIT_DEFAULT
 } from '../assets/lib/bulklabel.js';
 import { getPreset, buildLabelSequence, MAX_LABELS } from '../assets/lib/labels.js';
 import { buildCategoryIndex } from '../assets/lib/categories.js';
@@ -135,5 +136,58 @@ const maxRows = Array.from({ length: 2100 }, (_, i) => ({ serial_no: 'FC' + Stri
 const capped = buildLabelSequence(maxRows, { boundary: true });
 assert.equal(capped.filter((r) => !r.boundary).length, 2000);
 assert.equal(capped.filter((r) => r.boundary).length, 5);
+
+// ---- v2.6: 2,000장 초과는 막지 않고 대량 인쇄 대기 큐 모드로 ----
+assert.equal(BULK_SPLIT_DEFAULT, 1000);
+assert.deepEqual(BULK_SPLIT_OPTIONS, [1000, 560, 840, 1120, 1680, 2000]);
+assert.equal(clampSplitQty(840), 840);
+assert.equal(clampSplitQty(0), 1000);
+assert.equal(clampSplitQty(9999), 2000);
+sum = bulkSummary(big, bigSel, {}, p880); // 1,500 + 600 = 2,100장
+assert.equal(sum.total, 2100);
+assert.equal(sum.overMax, true);
+assert.equal(sum.canIssue, false); // 단일 배치로는 불가
+assert.equal(sum.queueMode, true); // 대량 큐로는 가능
+assert.equal(sum.canQueue, true);
+assert.equal(sum.actionable, true); // 버튼은 살아 있다
+assert.equal(bulkSummary([{ sku: 'A', unlabeled_qty: 50 }], new Set(['A']), {}, p880).queueMode, false);
+
+// 분할: 기본 1,000장 — 품목 단위로 깔끔하게 묶고, 초과 품목은 이어서 나눈다
+const splitItems = [{ sku: 'A', qty: 600 }, { sku: 'B', qty: 300 }, { sku: 'C', qty: 500 }, { sku: 'D', qty: 2500 }, { sku: 'E', qty: 100 }];
+const q1000 = splitBulkQueue(splitItems, { maxQty: 1000, maxItems: 500, preset: p880, boundary: true });
+assert.deepEqual(q1000.map((b) => [b.index, b.total, b.itemCount, b.items.map((x) => x.sku).join(',')]), [
+  [1, 900, 2, 'A,B'], [2, 500, 1, 'C'], [3, 1000, 1, 'D'], [4, 1000, 1, 'D'], [5, 500, 1, 'D'], [6, 100, 1, 'E']
+]);
+assert.deepEqual(q1000[2].items[0], { sku: 'D', qty: 1000, part: 1, parts: 3 });
+assert.deepEqual(q1000[4].items[0], { sku: 'D', qty: 500, part: 3, parts: 3 });
+// 모든 배치가 RPC 한도(2,000장·500품목) 이하
+assert.ok(q1000.every((b) => b.total <= 2000 && b.itemCount <= 500));
+assert.deepEqual(queueBatchToRpcItems(q1000[2]), [{ sku: 'D', qty: 1000 }]);
+// 560장(2쪽) 단위: 560을 넘는 품목 A(600)는 560 + 40 으로 이어 나누고, 작은 품목 B(300)는 별도 배치
+const q560 = splitBulkQueue([{ sku: 'A', qty: 600 }, { sku: 'B', qty: 300 }], { maxQty: 560, maxItems: 500, preset: p880, boundary: true });
+assert.deepEqual(q560.map((b) => [b.total, b.itemCount]), [[560, 1], [40, 1], [300, 1]]);
+assert.deepEqual(q560[0].items[0], { sku: 'A', qty: 560, part: 1, parts: 2 });
+assert.deepEqual(q560[1].items[0], { sku: 'A', qty: 40, part: 2, parts: 2 });
+// 분할 단위보다 작은 품목들은 한 배치에 함께 묶는다
+assert.deepEqual(splitBulkQueue([{ sku: 'A', qty: 200 }, { sku: 'B', qty: 159 }, { sku: 'C', qty: 202 }], { maxQty: 560, maxItems: 500 }).map((b) => [b.total, b.itemCount]), [[359, 2], [202, 1]]);
+// 840·1120·1680 단위
+assert.deepEqual(splitBulkQueue([{ sku: 'A', qty: 3000 }], { maxQty: 840, maxItems: 500 }).map((b) => b.total), [840, 840, 840, 480]);
+assert.deepEqual(splitBulkQueue([{ sku: 'A', qty: 5000 }], { maxQty: 1680, maxItems: 500 }).map((b) => b.total), [1680, 1680, 1640]);
+assert.deepEqual(splitBulkQueue([{ sku: 'A', qty: 5000 }], { maxQty: 2000, maxItems: 500 }).map((b) => b.total), [2000, 2000, 1000]);
+// 품목 500개 한도도 지킨다(1개씩 600품목 → 500품목 + 100품목)
+const manyItems = Array.from({ length: 600 }, (_, i) => ({ sku: 'S' + String(i).padStart(4, '0'), qty: 1 }));
+const qItems = splitBulkQueue(manyItems, { maxQty: 1000, maxItems: 500, preset: p880 });
+assert.deepEqual(qItems.map((b) => [b.total, b.itemCount]), [[500, 500], [100, 100]]);
+// 전체 39,481장·2,295품목(실제 규모) — 1,000장 단위면 40개 내외, 모두 한도 이하
+const hugeItems = Array.from({ length: 2295 }, (_, i) => ({ sku: 'H' + i, qty: 17 }));
+const qHuge = splitBulkQueue(hugeItems, { maxQty: 1000, maxItems: 500, preset: p880 });
+const hugeTotal = qHuge.reduce((a, b) => a + b.total, 0);
+assert.equal(hugeTotal, 2295 * 17);
+assert.ok(qHuge.every((b) => b.total <= 1000 && b.itemCount <= 500));
+assert.ok(qHuge.length >= 40 && qHuge.length <= 42);
+// 구분 칸 포함 페이지 추정
+assert.equal(estimatePagesWithBoundary(280, 1, p880, true), 2);
+assert.equal(estimatePagesWithBoundary(280, 1, p880, false), 1);
+assert.equal(q1000[0].pages, Math.ceil((900 + 2) / 280));
 
 console.log('bulk-label-test OK');
