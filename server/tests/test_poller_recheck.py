@@ -118,3 +118,36 @@ async def test_active_recheck_counts_errors(settings):
     summary = await poller.recheck_active(now=NOW, force=True)
     assert summary["errors"] == 1
     assert summary["checked"] == 1
+
+
+async def test_active_recheck_skips_when_advisory_lock_held(settings):
+    class LockConn:
+        async def fetchval(self, sql):
+            assert "pg_try_advisory_lock" in sql
+            return False
+
+        async def execute(self, sql):
+            return None
+
+    class LockedPool:
+        def __init__(self):
+            self.released = 0
+
+        async def acquire(self):
+            return LockConn()
+
+        async def release(self, conn):
+            self.released += 1
+
+    class LockRepo(RecheckRepo):
+        def __init__(self):
+            super().__init__(["O1"])
+            self.pool = LockedPool()
+
+    repo = LockRepo()
+    client = FakeClient({"O1": make_order_payload(order_id="O1", item_status="N20")})
+    poller = Cafe24Poller(client, FakeLedger(), repo, settings)
+    res = await poller.recheck_active(now=NOW, force=True)
+    assert res["skipped"] is True and res["reason"] == "locked"
+    assert client.gets == []
+    assert repo.pool.released == 1

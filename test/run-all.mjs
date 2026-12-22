@@ -6,4 +6,5 @@ import './parse-test.mjs';
 import './tour-test.mjs';
 import './categories-test.mjs';
 import './cancel-test.mjs';
+import './scanner-test.mjs';
 console.log('ALL NODE TESTS PASSED');

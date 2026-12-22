@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { isCancelPending, cancelTabOf, cancelKindTitle, cancelKindBadge, cancelBadgeCounts } from '../assets/lib/cancel.js';
+import { isCancelPending, cancelTabOf, cancelKindTitle, cancelKindBadge, cancelBadgeCounts, isPackedCancel } from '../assets/lib/cancel.js';
 
 // 취소 확인 대기 판정
 assert.equal(isCancelPending({ cancel_kind: 'FULL', cancel_ack_at: null }), true);
@@ -7,12 +7,14 @@ assert.equal(isCancelPending({ cancel_kind: 'PARTIAL', cancel_ack_at: '2026-12-2
 assert.equal(isCancelPending({ cancel_kind: null, cancel_ack_at: null }), false);
 assert.equal(isCancelPending(null), false);
 
-// 취소가 감지된 단계로 배너 탭 결정
+// 취소가 감지된 단계로 배너 탭 결정 — PACKED 는 완료·발송내역
 assert.equal(cancelTabOf({ cancel_from_stage: 'NEW' }), 'pick');
 assert.equal(cancelTabOf({ cancel_from_stage: 'PICKING' }), 'pick');
 assert.equal(cancelTabOf({ cancel_from_stage: null }), 'pick');
 assert.equal(cancelTabOf({ cancel_from_stage: 'PICKED' }), 'ready');
-assert.equal(cancelTabOf({ cancel_from_stage: 'PACKED' }), 'ready');
+assert.equal(cancelTabOf({ cancel_from_stage: 'PACKED' }), 'done');
+assert.equal(isPackedCancel({ cancel_from_stage: 'PACKED' }), true);
+assert.equal(isPackedCancel({ cancel_from_stage: 'PICKED' }), false);
 
 // 전체/부분 문구
 assert.equal(cancelKindTitle('FULL'), '전체 취소됨 — 출고 중단');
@@ -27,7 +29,7 @@ const counts = cancelBadgeCounts([
   { cancel_from_stage: 'PICKING' },
   { cancel_from_stage: 'PACKED' },
 ]);
-assert.deepEqual(counts, { pick: 2, ready: 2 });
-assert.deepEqual(cancelBadgeCounts([]), { pick: 0, ready: 0 });
+assert.deepEqual(counts, { pick: 2, ready: 1, done: 1 });
+assert.deepEqual(cancelBadgeCounts([]), { pick: 0, ready: 0, done: 0 });
 
 console.log('cancel-test OK');

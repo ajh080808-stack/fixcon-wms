@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261222b" />
+<link rel="stylesheet" href="assets/styles.css?v=20261222c" />
 </head>
 <body class="auth-locked">
 
@@ -52,6 +52,9 @@
     <span class="brand-sub">출고센터</span>
   </div>
   <div class="appbar-right">
+    <span class="scan-ready" id="scanReadyBadge" role="status" aria-live="polite" title="바코드 스캐너로 클릭 없이 바로 찍을 수 있는 상태입니다. 일반 입력칸에 타이핑 중일 때만 잠시 멈춥니다.">
+      <span class="sr-dot" aria-hidden="true"></span><span class="sr-long">스캔 대기 중 · 클릭 없이 바로 찍으세요</span><span class="sr-short">스캔 대기</span>
+    </span>
     <button class="btn small sound-toggle" id="btnAlertSound" type="button" title="새 주문 알림 소리를 켜고 끕니다. 브라우저 정책상 화면을 한 번 클릭해야 소리가 열립니다.">
       <span class="sound-dot" id="alertSoundDot"></span><span id="alertSoundLabel">알림음 켜짐</span>
     </button>
@@ -86,11 +89,11 @@
   <section class="view" id="view-pick" aria-label="신규·피킹">
     <div class="scanbar">
       <div class="scanbar-main">
-        <input id="pickScanInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+        <input id="pickScanInput" data-scan-input class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
           placeholder="주문서 바코드(주문번호)를 스캔하거나, 피킹 중이면 물건 바코드를 스캔하세요" aria-label="주문서·물건 스캔" />
         <button class="btn primary" id="btnPickScanGo" type="button">확인</button>
       </div>
-      <div class="scan-hint" id="pickScanHint">주문서 QR/바코드를 찍으면 피킹 화면이 열립니다. 피킹 화면에서 물건 바코드(고유번호 또는 품목코드)를 찍으면 수량이 채워지고, 다 채우면 자동으로 [발송 대기]로 넘어갑니다.</div>
+      <div class="scan-hint" id="pickScanHint">주문서 QR/바코드를 찍으면 피킹 화면이 열립니다. 피킹 화면에서 물건 바코드(고유번호 또는 품목코드)를 찍으면 수량이 채워지고, 다 채우면 자동으로 [발송 대기]로 넘어갑니다. <b>이제 입력칸을 클릭하지 않아도 바로 찍으면 됩니다</b>(상단 “스캔 대기 중” 표시).</div>
     </div>
 
     <div id="pickCancelBanner" class="cancel-banner" hidden></div>
@@ -125,7 +128,7 @@
   <section class="view" id="view-ready" hidden aria-label="발송 대기">
     <div class="scanbar">
       <div class="scanbar-main">
-        <input id="verifyScanInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+        <input id="verifyScanInput" data-scan-input class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
           placeholder="송장번호를 스캔하세요 (2차 검수) — 이어서 주문서 바코드를 찍습니다" aria-label="송장·주문서 스캔" />
         <button class="btn primary" id="btnVerifyScanGo" type="button">확인</button>
       </div>
@@ -171,6 +174,7 @@
 
   <!-- ======================= 3. 완료·발송내역 ======================= -->
   <section class="view" id="view-done" hidden aria-label="완료·발송내역">
+    <div id="doneCancelBanner" class="cancel-banner" hidden></div>
     <div class="kpi-row">
       <div class="kpi-set" id="doneKpi">
         <button class="kpi" type="button" data-done-filter="packed"><b id="kpiDonePacked">0</b><span>검수 완료 · 발송 대기</span></button>
@@ -349,7 +353,7 @@
         <button class="btn small" id="btnReturnSync" type="button">반품 동기화</button>
       </div>
       <div class="work-scan">
-        <input id="retScanInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="고유번호 바코드를 스캔하세요 (FC…)" aria-label="고유번호 스캔" />
+        <input id="retScanInput" data-scan-input class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="고유번호 바코드를 스캔하세요 (FC…)" aria-label="고유번호 스캔" />
         <button class="btn small" id="btnRetScanGo" type="button">조회</button>
       </div>
       <div class="scan-hint" id="retScanHint">스캔하면 품목·현재 상태·최근 출고·전체 이력 타임라인을 보여 줍니다.</div>
@@ -467,6 +471,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261222b"></script>
+<script type="module" src="assets/app.js?v=20261222c"></script>
 </body>
 </html>

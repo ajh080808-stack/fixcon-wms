@@ -74,6 +74,38 @@ class DispatchBatchService:
     ) -> dict[str, Any]:
         return await self.repo.dispatch_job_create(shipment_ids, scope, requested_by, trigger_type)
 
+    async def _find_pending_cancel(self, shipment_ids: list[int] | None) -> dict[str, Any] | None:
+        """취소 확인 대기 중인 주문이 있는 PACKED 묶음이면 그 주문/묶음 정보를 돌려준다.
+
+        카페24에서 취소가 감지되어도 작업자가 [취소 확인]을 누르기 전에는 발송처리하면 안 된다.
+        (DB 쪽 트리거 trg_fc_dispatch_job_items_guard_cancel 과 이중 방어)
+        """
+        try:
+            rows = await self.repo.fetch(
+                """
+                select o.order_id, s.shipment_id
+                  from public.fc_shipments s
+                  join public.fc_orders o
+                    on o.cancel_kind is not null and o.cancel_ack_at is null
+                   and (o.cancel_shipment_id = s.shipment_id
+                        or exists (select 1 from public.fc_shipment_orders so
+                                    where so.shipment_id = s.shipment_id and so.order_id = o.order_id
+                                      and so.removed_at is null))
+                 where s.status = 'PACKED'
+                   and ($1::bigint[] is null or s.shipment_id = any($1::bigint[]))
+                 order by o.cancel_detected_at nulls first, o.order_id
+                 limit 1
+                """,
+                shipment_ids,
+            )
+        except Exception as exc:  # 조회 실패가 발송처리 자체를 막지는 않는다(DB 트리거가 최종 방어)
+            log.warning("pending cancel 조회 실패(무시): %s", exc)
+            return None
+        if rows:
+            row = rows[0]
+            return {"order_id": str(row["order_id"]), "shipment_id": int(row["shipment_id"])}
+        return None
+
     async def create_and_run(
         self,
         *,
@@ -83,6 +115,16 @@ class DispatchBatchService:
         trigger_type: str = "MANUAL",
         background: bool = False,
     ) -> dict[str, Any]:
+        bad = await self._find_pending_cancel(shipment_ids)
+        if bad is not None:
+            return {
+                "ok": False,
+                "error": "pending_cancel",
+                "message": "취소 확인 대기 중인 주문이 있는 묶음은 발송처리할 수 없습니다. 먼저 [취소 확인]을 눌러 주세요: "
+                           + bad["order_id"],
+                "order_id": bad["order_id"],
+                "shipment_id": bad["shipment_id"],
+            }
         created = await self.create_job(
             shipment_ids=shipment_ids, scope=scope, requested_by=requested_by, trigger_type=trigger_type
         )

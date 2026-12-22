@@ -151,3 +151,18 @@ async def test_retry_worker_resumes_pending_jobs(settings, repo, client):
     res = await worker.run_once(now=NOW)
     assert res["jobs"] == 1
     assert res["results"][0]["dry_run"] == 1
+
+
+async def test_create_and_run_blocks_when_pending_cancel(settings, repo, client):
+    svc = DispatchBatchService(repo, settings, client)
+
+    async def fake_fetch(sql, *args):
+        if "cancel_kind" in sql:
+            return [{"order_id": "O9", "shipment_id": 77}]
+        return []
+
+    repo.fetch = fake_fetch
+    res = await svc.create_and_run(shipment_ids=[77], requested_by="tester")
+    assert res["ok"] is False and res["error"] == "pending_cancel"
+    assert "O9" in res["message"]
+    assert not any(c[0] == "dispatch_job_create" for c in repo.calls)

@@ -190,17 +190,63 @@ class Cafe24Poller:
         if self.client is None:
             return {"skipped": True, "reason": "no_client"}
 
+        # 수동 [주문 새로고침]과 자동 폴러가 겹치지 않게 PostgreSQL advisory lock 으로 직렬화한다.
+        # (이미 다른 쪽이 재확인 중이면 이번 주기는 건너뛴다)
+        lock_conn = None
+        pool = getattr(self.repo, "pool", None)
+        if pool is not None and hasattr(pool, "acquire"):
+            try:
+                lock_conn = await pool.acquire()
+                got = await lock_conn.fetchval("select pg_try_advisory_lock(hashtext('fixcon_cafe24_recheck'))")
+                if not got:
+                    await pool.release(lock_conn)
+                    lock_conn = None
+                    return {"skipped": True, "reason": "locked"}
+            except Exception as exc:
+                log.warning("recheck advisory lock 준비 실패(무시하고 진행): %s", exc)
+                if lock_conn is not None:
+                    try:
+                        await pool.release(lock_conn)
+                    except Exception:
+                        pass
+                    lock_conn = None
+        try:
+            return await self._recheck_active_run(now=now, limit=limit)
+        finally:
+            if lock_conn is not None:
+                try:
+                    await lock_conn.execute("select pg_advisory_unlock(hashtext('fixcon_cafe24_recheck'))")
+                except Exception:
+                    pass
+                try:
+                    await self.repo.pool.release(lock_conn)
+                except Exception:
+                    pass
+
+    async def _recheck_active_run(self, *, now: datetime, limit: int | None) -> dict[str, Any]:
         stale_sec = max(30, int(getattr(self.settings, "fc_active_recheck_stale_sec", 300)))
         max_rows = max(1, int(limit if limit is not None else getattr(self.settings, "fc_active_recheck_limit", 20)))
         rows = await self.repo.fetch(
             """
-            select order_id
-              from public.fc_orders
-             where stage in ('NEW','PICKING','PICKED','PACKED')
-               and not canceled
-               and (cafe24_checked_at is null
-                    or cafe24_checked_at < now() - make_interval(secs => $1))
-             order by cafe24_checked_at nulls first, ordered_at asc
+            select o.order_id
+              from public.fc_orders o
+             where o.stage in ('NEW','PICKING','PICKED','PACKED')
+               and not o.canceled
+               and (o.cafe24_checked_at is null
+                    or o.cafe24_checked_at < now() - make_interval(secs => $1))
+               and not exists (
+                    select 1 from public.fc_shipment_orders so
+                      join public.fc_shipments s on s.shipment_id = so.shipment_id
+                     where so.order_id = o.order_id and so.removed_at is null
+                       and s.status = 'DISPATCH_PENDING'
+               )
+               and not exists (
+                    select 1 from public.fc_dispatch_job_items i
+                      join public.fc_dispatch_jobs j on j.job_id = i.job_id
+                     where i.order_id = o.order_id and i.status in ('PENDING','SENDING')
+                       and j.status in ('QUEUED','RUNNING')
+               )
+             order by o.cafe24_checked_at nulls first, o.ordered_at asc
              limit $2
             """,
             stale_sec,

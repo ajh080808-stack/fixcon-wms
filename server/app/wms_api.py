@@ -25,6 +25,7 @@ FAIL_STATUS = {
     "bad_request": 400,
     "no_targets": 409,
     "nothing_to_retry": 409,
+    "pending_cancel": 409,
     "db_failed": 502,
 }
 
