@@ -122,8 +122,13 @@ class Settings:
     cafe24_auto_delivered_grace_min: int = 120
     cafe24_auto_delivered_logen_code: str = "0004"
 
-    # 합포장·마감시각
-    fc_merge_auto: bool = True
+    # v2: 활성 주문 카페24 상태 주기 재조회(자동 마감)
+    fc_active_recheck_interval_sec: int = 300
+    fc_active_recheck_limit: int = 20
+    fc_active_recheck_stale_sec: int = 300
+
+    # 합포장·마감시각 (v1 호환 값 · v2 는 자동 합포장을 쓰지 않는다)
+    fc_merge_auto: bool = False
     fc_cutoff_hour: int = 19
 
     cafe24: Cafe24Settings = field(default_factory=Cafe24Settings)
@@ -203,7 +208,10 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         cafe24_auto_delivered_max_age_days=_env_int("CAFE24_AUTO_DELIVERED_MAX_AGE_DAYS", 21),
         cafe24_auto_delivered_grace_min=_env_int("CAFE24_AUTO_DELIVERED_GRACE_MIN", 120),
         cafe24_auto_delivered_logen_code=_env("CAFE24_AUTO_DELIVERED_LOGEN_CODE", "0004"),
-        fc_merge_auto=_env_bool("FC_MERGE_AUTO", True),
+        fc_active_recheck_interval_sec=_env_int("FC_ACTIVE_RECHECK_INTERVAL_SEC", 300),
+        fc_active_recheck_limit=_env_int("FC_ACTIVE_RECHECK_LIMIT", 20),
+        fc_active_recheck_stale_sec=_env_int("FC_ACTIVE_RECHECK_STALE_SEC", 300),
+        fc_merge_auto=_env_bool("FC_MERGE_AUTO", False),
         fc_cutoff_hour=_env_int("FC_CUTOFF_HOUR", 19),
         cafe24=cafe24,
     )

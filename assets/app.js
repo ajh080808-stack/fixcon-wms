@@ -1,26 +1,18 @@
-/* 픽스콘 출고 검수 WMS — 정적 웹앱 (fixcon-wms)
-   8개 탭: 출고 검수(합포장 박스·스캔) / 입고 / 라벨 인쇄 / 재고 / 고유번호·반품 / 입출고 내역 / 계정·권한 / 설정
-   데이터: Supabase 직접 RLS 조회 + security definer RPC / 발송처리 등은 fixcon-sync API(Bearer JWT). */
+/* 픽스콘 출고센터 v2 — 정적 웹앱 (fixcon-wms)
+   8개 탭: 신규·피킹 / 발송 대기 / 완료·발송내역 / 재고 / 입고·라벨 / 고유번호·반품 / 입출고 내역 / 설정
+   데이터: Supabase RLS 조회 + security definer RPC / 발송처리 등은 fixcon-sync API(Bearer JWT). */
 
 import {
-  createWmsClient, fetchPermissions, loginErrorMessage, forbiddenMessage, PERMISSION_KEYS, PERMISSION_LABELS
+  createWmsClient, fetchPermissions, loginErrorMessage, PERMISSION_KEYS, PERMISSION_LABELS
 } from './lib/auth.js';
-import {
-  decodeSerialScan, isValidSerial, normSerial, makeSerial, luhnCheck
-} from './lib/serial.js';
-import {
-  buildLogenRows, buildLogenWorkbook, logenFileName, parseTrackingPaste, matchTrackingPaste,
-  normalizeTracking, formatLogenPhone, buildLogenAoa, LOGEN_COLUMN_COUNT
-} from './lib/logenexcel.js';
-import {
-  LABEL_PRESETS, createLabelPrinter, clampStartSlot, exactSheetSize
-} from './lib/labels.js';
+import { decodeSerialScan, isValidSerial, normSerial, makeSerial } from './lib/serial.js';
+import { LABEL_PRESETS, createLabelPrinter } from './lib/labels.js';
 import { GUIDE_SECTIONS, hasSeenGuide, markGuideSeen, resetGuideSeen } from './lib/guide.js';
 import { TOUR_STEPS, computeTourLayout } from './lib/tour.js';
 import {
-  buildCategoryIndex, cascadeOptions, deepestSelected, itemMatchesCategory, categoryNames
+  buildCategoryIndex, cascadeOptions, deepestSelected, itemMatchesCategory
 } from './lib/categories.js';
-import { buildStockExcelAoa, buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
+import { buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -45,13 +37,19 @@ function kstDateTime(iso) {
   if (isNaN(d.getTime())) return String(iso);
   return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(5, 16).replace('T', ' ');
 }
+function kstDateTimeFull(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+}
 function todayKst() { return kstDate(new Date().toISOString()); }
 function debounce(fn, ms) {
   let t = 0;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
-/* ---------------- toast / flash / sound / settings ---------------- */
+/* ---------------- toast / flash / settings / sound ---------------- */
 function toast(message, kind, ms) {
   const wrap = $('#toastWrap');
   if (!wrap) return;
@@ -74,8 +72,8 @@ function flash(kind, title, sub) {
   setTimeout(() => el.classList.remove('out'), 1300);
 }
 
-const SETTINGS_KEY = 'fixcon.settings.v1';
-const DEFAULT_DEVICE = { sound: true, volume: 0.6, autoFocus: true, vibe: true, autoNext: true };
+const SETTINGS_KEY = 'fixcon.settings.v2';
+const DEFAULT_DEVICE = { sound: true, volume: 0.6, autoFocus: true, vibe: true, orderAlert: true };
 let device = { ...DEFAULT_DEVICE };
 function loadDevice() {
   try { device = Object.assign({}, DEFAULT_DEVICE, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); }
@@ -86,17 +84,44 @@ function saveDevice() {
 }
 
 let audioCtx = null;
+let audioUnlocked = false;
+function getAudioCtx() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+  }
+  return audioCtx;
+}
+function unlockAudio() {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') ctx.resume();
+    const buf = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = buf; src.connect(ctx.destination); src.start(0);
+    audioUnlocked = ctx.state === 'running';
+  } catch (e) {}
+  updateAlertButton();
+}
+function updateAlertButton() {
+  const btn = $('#btnAlertSound'); const label = $('#alertSoundLabel');
+  if (!btn || !label) return;
+  btn.classList.toggle('off', !device.orderAlert);
+  btn.classList.toggle('need-click', device.orderAlert && !audioUnlocked);
+  label.textContent = !device.orderAlert ? '알림음 꺼짐' : (audioUnlocked ? '알림음 켜짐' : '소리 켜기(클릭)');
+}
 function beep(freqs, dur) {
   if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate(freqs > 400 ? 30 : [40, 50, 40]); return; }
+  const ctx = getAudioCtx();
+  if (!ctx) return;
   try {
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    let t = audioCtx.currentTime;
+    if (ctx.state === 'suspended') { ctx.resume(); }
+    let t = ctx.currentTime;
     freqs.forEach((f) => {
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
+      const o = ctx.createOscillator(); const g = ctx.createGain();
       o.frequency.value = f;
       g.gain.value = Math.max(0.0001, Number(device.volume || 0.6) * 0.25);
-      o.connect(g); g.connect(audioCtx.destination);
+      o.connect(g); g.connect(ctx.destination);
       o.start(t); o.stop(t + dur);
       t += dur + 0.02;
     });
@@ -106,28 +131,47 @@ function beep(freqs, dur) {
 function playOk() { beep([880, 1320], 0.07); }
 function playErr() { beep([300, 220], 0.13); }
 
+function dingDong() {
+  if (!device.orderAlert) return;
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state !== 'running') { updateAlertButton(); return; }
+    audioUnlocked = true; updateAlertButton();
+    const now = ctx.currentTime;
+    const vol = Math.max(0.05, Number(device.volume || 0.6) * 0.5);
+    [[880, 0], [1174.66, 0.24]].forEach(([f, off]) => {
+      const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, now + off);
+      g.gain.exponentialRampToValueAtTime(vol, now + off + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + off + 0.55);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(now + off); o.stop(now + off + 0.6);
+    });
+  } catch (e) {}
+  if (device.vibe && navigator.vibrate) navigator.vibrate([60, 50, 80]);
+}
+
+document.addEventListener('pointerdown', () => { if (!audioUnlocked) unlockAudio(); }, { capture: true });
+
 /* ---------------- state ---------------- */
 const state = {
-  session: null,
-  user: null,
-  perms: null,
-  items: [],
-  itemMap: new Map(),
-  stockView: [],
-  stockMap: new Map(),
-  categories: [],
-  view: 'outbound',
-  out: { ships: [], links: [], orders: [], orderItems: [], serials: [], manual: [], filter: 'all', search: '', loaded: false },
-  jobs: [],
+  session: null, user: null, perms: null,
+  items: [], itemMap: new Map(), stockView: [], stockMap: new Map(), categories: [], catIndex: null,
+  view: 'pick',
   loaded: { inbound: false, labels: false, returns: false, logs: false, accounts: false, settings: false },
-  in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', rows: [] },
+  inboundSubtab: 'in',
+  pick: { orders: [], items: [], filter: 'all', search: '', loaded: false, ctx: null },
+  ready: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), filter: 'all', search: '', verify: null, packedCount: 0 },
+  done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0 },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false },
-  catIndex: null,
+  in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
-  retCard: null,
-  accounts: [],
-  health: null
+  retCard: null, accounts: [], health: null,
+  knownOrders: new Set(), knownReady: false
 };
 
 function can(perm) {
@@ -143,6 +187,40 @@ function itemOption(sku) {
   const it = state.itemMap.get(String(sku || ''));
   return it ? (it.option_name || '') : '';
 }
+function itemImage(sku) {
+  const it = state.itemMap.get(String(sku || ''));
+  return (it && it.image_url) || '';
+}
+
+function thumbHtml(sku, cls, urlOverride) {
+  const url = urlOverride || itemImage(sku);
+  if (url) {
+    return '<span class="thumb' + (cls ? ' ' + cls : '') + '"><img loading="lazy" src="' + esc(url) + '" alt="" onerror="this.parentNode.classList.add(\'empty\');this.parentNode.removeChild(this);" /></span>';
+  }
+  return '<span class="thumb empty' + (cls ? ' ' + cls : '') + '"></span>';
+}
+
+const CARRIER_KO = { ROGEN: '로젠택배', SAME_DAY_ADD: '당일 추가', QUICK: '퀵배송', VISIT: '방문 수령', FIXCON: '픽스콘 자체배송', OTHER: '기타' };
+const MANUAL_KINDS = ['QUICK', 'VISIT', 'FIXCON', 'OTHER'];
+function carrierBadge(kind, name) {
+  const k = String(kind || 'ROGEN');
+  const cls = k === 'ROGEN' ? '' : (MANUAL_KINDS.includes(k) ? ' warn' : ' blue');
+  return '<span class="badge' + cls + '">' + esc(CARRIER_KO[k] || name || k) + '</span>';
+}
+const STAGE_KO = { NEW: '신규', PICKING: '피킹 중', PICKED: '발송 대기', PACKED: '검수 완료', SHIPPED: '발송됨', CLOSED: '마감', CANCELED: '취소' };
+const STAGE_CLS = { NEW: 'blue', PICKING: 'blue', PICKED: 'warn', PACKED: 'purple', SHIPPED: 'ok', CLOSED: 'gray', CANCELED: 'err' };
+function stageBadge(stage) {
+  return '<span class="badge ' + (STAGE_CLS[stage] || 'gray') + '">' + esc(STAGE_KO[stage] || stage || '') + '</span>';
+}
+function closeReasonKo(r) {
+  if (!r) return '';
+  const map = {
+    CAFE24_N30: '카페24 배송중(N30)', CAFE24_N40: '카페24 배송완료(N40)', CAFE24_N50: '카페24 구매확정(N50)',
+    CAFE24_CANCELED: '카페24 취소', MANUAL_NO_TRACKING: '무송장 출고 완료', DISPATCHED: '카페24 발송처리 완료',
+    LEGACY_CANCELED: '이전 취소', LEGACY_STATUS: '이전 발송건'
+  };
+  return map[r] || r;
+}
 
 /* ---------------- Supabase helpers ---------------- */
 async function rpc(name, args) {
@@ -150,8 +228,7 @@ async function rpc(name, args) {
   if (error) throw new Error(error.message || '서버 오류');
   if (data && typeof data === 'object' && data.ok === false) {
     const err = new Error(data.message || data.error || '처리하지 못했습니다');
-    err.code = data.error;
-    err.data = data;
+    err.code = data.error; err.data = data;
     throw err;
   }
   return data;
@@ -195,7 +272,7 @@ async function fetchAll(table, select, opts) {
 
 async function fetchIn(table, select, col, values, opts) {
   const o = opts || {};
-  const chunk = o.chunk || 80;
+  const chunk = o.chunk || 60;
   const out = [];
   const list = Array.from(new Set((values || []).filter((v) => v != null && v !== '')));
   for (let i = 0; i < list.length; i += chunk) {
@@ -282,16 +359,9 @@ function formModal(opts) {
       values[f.name] = f.type === 'checkbox' ? !!el.checked : el.value;
     });
     const btn = $('button[type="submit"]', form);
-    btn.disabled = true;
-    errBox.hidden = true;
-    try {
-      await opts.onSubmit(values);
-      ctl.close();
-    } catch (err) {
-      errBox.textContent = (err && err.message) || '처리하지 못했습니다';
-      errBox.hidden = false;
-      btn.disabled = false;
-    }
+    btn.disabled = true; errBox.hidden = true;
+    try { await opts.onSubmit(values); ctl.close(); }
+    catch (err) { errBox.textContent = (err && err.message) || '처리하지 못했습니다'; errBox.hidden = false; btn.disabled = false; }
   });
   const first = $('input,select,textarea', form);
   if (first) setTimeout(() => { try { first.focus(); } catch (e) {} }, 30);
@@ -323,15 +393,13 @@ async function enterApp(session) {
   $('#userEmail').textContent = perms.email || '';
   $('#connChip').textContent = '연결됨';
   $('#connChip').classList.add('cloud');
+  loadDevice();
+  updateAlertButton();
   applyPermissions();
-  try {
-    await loadCore();
-  } catch (err) {
-    toast(err.message || '데이터를 불러오지 못했습니다', 'err', 4000);
-  }
-  const firstView = can('can_outbound') ? 'outbound' : (can('can_inbound') ? 'inbound' : 'stock');
+  try { await loadCore(); } catch (err) { toast(err.message || '데이터를 불러오지 못했습니다', 'err', 4000); }
+  const firstView = can('can_outbound') ? 'pick' : (can('can_inbound') ? 'inbound' : 'stock');
   await switchView(firstView);
-  // 최초 로그인 1회 자동 인터랙티브 투어 (화면 요소를 짚어 주며 진행)
+  await primeOrderWatch();
   const sesKey = 'fixcon.guide.session.' + session.user.id;
   if (!hasSeenGuide(session.user.id) && !sessionStorage.getItem(sesKey)) {
     sessionStorage.setItem(sesKey, '1');
@@ -346,12 +414,10 @@ function applyPermissions() {
     if (perm && !can(perm)) el.hidden = true;
     else if (perm) el.hidden = false;
   });
-  const accTab = $('#tabs .tab[data-view="accounts"]');
-  if (accTab) accTab.hidden = !can('is_admin');
+  const acc = $('#accountsSec');
+  if (acc) acc.hidden = !can('is_admin');
   const ops = $('#opsPanel');
   if (ops) ops.hidden = !can('is_admin');
-  const sheetAcc = $('.sheet-item[data-view-sheet="accounts"]');
-  if (sheetAcc) sheetAcc.hidden = !can('is_admin');
 }
 
 async function doLogout() {
@@ -361,13 +427,13 @@ async function doLogout() {
 
 /* ---------------- navigation ---------------- */
 const VIEW_LOADERS = {
-  outbound: () => loadOutbound(),
-  inbound: () => loadInbound(),
-  labels: () => loadLabels(),
+  pick: () => loadPick(),
+  ready: () => loadReady(),
+  done: () => loadDone(),
   stock: () => loadStock(),
+  inbound: () => loadInboundView(),
   returns: () => loadReturns(),
   logs: () => loadLogs(),
-  accounts: () => loadAccounts(),
   settings: () => loadSettings()
 };
 
@@ -377,23 +443,20 @@ function closeMobileMenu() {
 }
 
 async function switchView(view) {
-  if (!VIEW_LOADERS[view]) view = 'outbound';
+  if (!VIEW_LOADERS[view]) view = 'pick';
   state.view = view;
   $$('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
   $$('#tabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   $$('#tabbar .tabbtn[data-view]').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   closeMobileMenu();
-  try {
-    await VIEW_LOADERS[view]();
-  } catch (err) {
-    toast(err.message || '화면을 불러오지 못했습니다', 'err', 3800);
-  }
+  try { await VIEW_LOADERS[view](); }
+  catch (err) { toast(err.message || '화면을 불러오지 못했습니다', 'err', 3800); }
 }
 
 /* ---------------- core data ---------------- */
 async function loadCore() {
   const [items, stock, cats] = await Promise.all([
-    fetchAll('fc_items', 'sku,cafe24_product_no,cafe24_variant_code,product_name,option_name,display_name,category_no,category_path,model,part_group,use_inventory,migration_status', { order: 'sku' }),
+    fetchAll('fc_items', 'sku,cafe24_product_no,cafe24_variant_code,cafe24_product_code,product_name,option_name,display_name,category_no,category_path,model,part_group,use_inventory,migration_status,image_url', { order: 'sku' }),
     fetchAll('v_fc_item_stock', '*', { order: 'sku' }),
     fetchAll('fc_categories', 'category_no,name,parent_no,depth,path,sort_order', { order: 'sort_order', pageSize: 500 })
   ]);
@@ -406,7 +469,6 @@ async function loadCore() {
   populateCategorySelects();
 }
 
-/* 대분류 → 중분류 → 소분류 → 세분류 연동 드롭다운 (prefix: 'in' | 'stock') */
 function renderCategoryCascade(prefix, sel) {
   if (!state.catIndex) state.catIndex = buildCategoryIndex(state.categories || []);
   const keys = ['cat1', 'cat2', 'cat3', 'cat4'];
@@ -422,7 +484,6 @@ function renderCategoryCascade(prefix, sel) {
     if (el.value !== want) { sel[key] = ''; el.value = ''; }
   });
 }
-
 function bindCategoryCascade(prefix, sel, onChange) {
   for (let lvl = 1; lvl <= 4; lvl++) {
     const el = document.getElementById(prefix + 'Cat' + lvl);
@@ -435,7 +496,6 @@ function bindCategoryCascade(prefix, sel, onChange) {
     });
   }
 }
-
 function populateCategorySelects() {
   renderCategoryCascade('in', state.in);
   renderCategoryCascade('stock', state.stock);
@@ -452,303 +512,808 @@ function populateCategorySelects() {
     lp.value = 'ILABEL880';
   }
 }
-
 async function refreshCoreStock() {
-  const stock = await fetchAll('v_fc_item_stock', '*', { order: 'sku' });
+  const [stock, mig] = await Promise.all([
+    fetchAll('v_fc_item_stock', '*', { order: 'sku' }),
+    fetchAll('fc_items', 'sku,migration_status,image_url', { order: 'sku' })
+  ]);
   state.stockView = stock;
   state.stockMap = new Map(stock.map((s) => [s.sku, s]));
-  const mig = await fetchAll('fc_items', 'sku,migration_status', { order: 'sku' });
-  mig.forEach((m) => { const it = state.itemMap.get(m.sku); if (it) it.migration_status = m.migration_status; });
+  mig.forEach((m) => { const it = state.itemMap.get(m.sku); if (it) { it.migration_status = m.migration_status; it.image_url = m.image_url; } });
 }
 
 /* =====================================================================
-   출고 검수
+   신규 주문 감지 · 알림 (Realtime + 20초 폴링)
    ===================================================================== */
-const OUT_FILTERS = [
-  ['all', '전체'], ['wait_tracking', '송장 대기'], ['open', '합포장 박스(OPEN)'], ['packed', '출고 완료'],
-  ['error', '예외·취소 경고'], ['manual', '수동 출고'], ['done', '발송 완료']
-];
-
-async function loadOutbound() {
-  renderOutChips();
-  const today = todayKst();
-  const { data: ships, error } = await sb.from('fc_shipments').select('*')
-    .in('status', ['OPEN', 'PACKED', 'DISPATCH_PENDING', 'DISPATCHED', 'PARTIAL_DISPATCHED', 'VOIDED'])
-    .order('shipment_id', { ascending: false }).limit(400);
+let orderChannel = null;
+function claimDing(key) {
+  try {
+    const now = Date.now();
+    const last = JSON.parse(localStorage.getItem('fixcon.ding.v2') || '{}');
+    if (last.key === key && now - (last.at || 0) < 4000) return false;
+    localStorage.setItem('fixcon.ding.v2', JSON.stringify({ key, at: now }));
+  } catch (e) {}
+  return true;
+}
+async function fetchActiveHeads() {
+  const { data, error } = await sb.from('fc_orders')
+    .select('order_id,stage,printed_at,canceled,ordered_at')
+    .in('stage', ['NEW', 'PICKING'])
+    .eq('paid', 'T').eq('canceled', false)
+    .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
-  const allShips = ships || [];
-  const shipIds = allShips.map((s) => s.shipment_id);
-  let links = [];
-  let serials = [];
-  if (shipIds.length) {
-    links = await fetchIn('fc_shipment_orders', '*', 'shipment_id', shipIds, { limit: 1000 });
-    serials = await fetchIn('fc_shipment_serials', '*', 'shipment_id', shipIds, { filter: (q) => q.is('released_at', null), limit: 1000 });
+  return data || [];
+}
+async function scanNewOrders(initial) {
+  let heads;
+  try { heads = await fetchActiveHeads(); } catch (e) { return; }
+  const fresh = heads.filter((o) => !o.printed_at && !state.knownOrders.has(o.order_id));
+  heads.forEach((o) => state.knownOrders.add(o.order_id));
+  if (initial || !state.knownReady) { state.knownReady = true; return; }
+  if (!fresh.length) return;
+  const key = fresh.map((o) => o.order_id).join(',');
+  if (claimDing(key)) {
+    dingDong();
+    flash('ok', '새 주문 ' + fresh.length + '건', fresh.slice(0, 3).map((o) => esc(o.order_id)).join(' · ') + (fresh.length > 3 ? ' 외' : ''));
+    toast('새 주문이 들어왔습니다: ' + fresh[0].order_id + (fresh.length > 1 ? ' 외 ' + (fresh.length - 1) + '건' : ''), 'ok', 3600);
   }
-  const activeLinks = links.filter((l) => !l.removed_at);
-  const boxOrderIds = Array.from(new Set(activeLinks.map((l) => l.order_id)));
-  const { data: recentOrders } = await sb.from('fc_orders').select('*')
-    .eq('paid', 'T').eq('canceled', false).order('ordered_at', { ascending: false }).limit(200);
-  const orderMap = new Map();
-  (recentOrders || []).forEach((o) => orderMap.set(o.order_id, o));
-  const missingIds = boxOrderIds.filter((id) => !orderMap.has(id));
-  if (missingIds.length) {
-    const extra = await fetchIn('fc_orders', '*', 'order_id', missingIds, { limit: 500 });
-    extra.forEach((o) => orderMap.set(o.order_id, o));
+  if (state.view === 'pick') { try { await loadPick(); } catch (e) {} }
+}
+async function primeOrderWatch() {
+  await scanNewOrders(true);
+  if (orderChannel) { try { sb.removeChannel(orderChannel); } catch (e) {} orderChannel = null; }
+  try {
+    orderChannel = sb.channel('fc-orders-v2')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'fc_orders' }, () => { scheduleOrderScan(); })
+      .subscribe();
+  } catch (e) {}
+  if (!window.__fcOrderPoll) {
+    window.__fcOrderPoll = setInterval(() => { if (state.session) scheduleOrderScan(); }, 20000);
   }
-  const allOrderIds = Array.from(orderMap.keys());
-  let items = [];
-  if (allOrderIds.length) {
-    items = await fetchIn('fc_order_items', '*', 'order_id', allOrderIds, { chunk: 40, limit: 2000 });
-  }
-  // 열려 있거나 오늘 변동이 있는 박스만 화면에 남긴다
-  const visibleShips = allShips.filter((s) => {
-    if (['OPEN', 'PACKED', 'DISPATCH_PENDING', 'PARTIAL_DISPATCHED'].includes(s.status)) return true;
-    if (s.status === 'VOIDED') return kstDate(s.voided_at || s.updated_at) === today;
-    if (s.status === 'DISPATCHED') return kstDate(s.dispatched_at || s.updated_at) === today;
-    return false;
-  });
-  state.out.ships = visibleShips;
-  state.out.links = activeLinks.filter((l) => visibleShips.some((s) => s.shipment_id === l.shipment_id));
-  state.out.serials = serials;
-  state.out.orders = Array.from(orderMap.values());
-  state.out.orderItems = items;
-  // 수동 출고 대상(퀵/방문/픽스콘 등) — 활성 박스에 연결되지 않은 입금완료 주문
-  const linkedOrders = new Set(state.out.links.map((l) => l.order_id));
-  const manualKinds = ['QUICK', 'VISIT', 'FIXCON', 'OTHER'];
-  state.out.manual = state.out.orders.filter((o) => {
-    if (linkedOrders.has(o.order_id)) return false;
-    if (!manualKinds.includes(o.carrier_kind)) return false;
-    const oi = state.out.orderItems.filter((it) => it.order_id === o.order_id && it.item_status !== 'CANCELED');
-    return oi.some((it) => Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0)) > 0);
-  });
-  state.out.loaded = true;
-  renderOutbound();
+}
+const scheduleOrderScan = debounce(() => { scanNewOrders(false); }, 500);
+
+/* =====================================================================
+   1. 신규·피킹
+   ===================================================================== */
+const PICK_FILTERS = [['all', '전체'], ['unprinted', '신규·미출력'], ['printed', '인쇄됨'], ['picking', '피킹 중']];
+
+async function loadPick() {
+  const { data: orders, error } = await sb.from('fc_orders').select('*')
+    .in('stage', ['NEW', 'PICKING']).eq('paid', 'T').eq('canceled', false)
+    .order('ordered_at', { ascending: false }).limit(200);
+  if (error) throw new Error(error.message);
+  const list = orders || [];
+  const ids = list.map((o) => o.order_id);
+  const items = ids.length ? await fetchIn('fc_order_items', '*', 'order_id', ids, { chunk: 40, limit: 2000 }) : [];
+  state.pick.orders = list;
+  state.pick.items = items;
+  state.pick.loaded = true;
+  renderPick();
 }
 
-function renderOutChips() {
-  const wrap = $('#outChips');
-  if (!wrap) return;
-  wrap.innerHTML = OUT_FILTERS.map(([k, label]) =>
-    '<button class="fc-chip' + (state.out.filter === k ? ' on' : '') + '" type="button" data-out-filter="' + k + '">' + esc(label) + '</button>'
-  ).join('');
+function pickStats() {
+  const o = state.pick.orders;
+  let unprinted = 0, printed = 0, picking = 0;
+  o.forEach((x) => {
+    if (!x.printed_at) unprinted += 1;
+    else if (x.stage === 'PICKING') picking += 1;
+    else printed += 1;
+  });
+  return { all: o.length, unprinted, printed, picking };
 }
 
-function boxItems(shipId) {
-  const links = state.out.links.filter((l) => l.shipment_id === shipId);
-  const orderIds = links.map((l) => l.order_id);
-  const orderItems = state.out.orderItems.filter((it) => orderIds.includes(it.order_id));
-  let needed = 0, boxed = 0;
-  orderItems.forEach((it) => {
-    const n = Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0));
-    needed += n;
-    boxed += Math.min(it.boxed_qty || 0, n);
-    // 취소됐지만 박스에 남아 회수 대기 중인 수량도 진행률엔 빼고 표시
-  });
-  const ss = state.out.serials.filter((s) => s.shipment_id === shipId);
-  const unpick = ss.filter((s) => s.unpick_requested).length;
-  return { links, orderIds, orderItems, needed, boxed, remaining: Math.max(0, needed - boxed), unpick, serialCount: ss.length };
+function pickItemsOf(orderId) {
+  return state.pick.items.filter((it) => it.order_id === orderId);
+}
+function pickItemRowsHtml(orderId) {
+  const items = pickItemsOf(orderId).filter((it) => it.item_status !== 'CANCELED');
+  return items.map((it) => {
+    const need = Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0));
+    return '<div class="order-item-row">' + thumbHtml(it.sku, 'sm') +
+      '<div class="oi-name"><b>' + esc(itemName(it.sku) || it.product_name || it.sku) + '</b>' +
+      '<span class="dim small">' + esc(it.option_name || itemOption(it.sku) || '') + (it.sku ? ' · ' + esc(it.sku) : '') + '</span></div>' +
+      '<span class="oi-qty">× ' + fmtNum(need) + '</span></div>';
+  }).join('') || '<div class="dim small">품목이 없습니다</div>';
 }
 
-function renderOutbound() {
-  const o = state.out;
-  const stats = { wait: 0, open: 0, packed: 0, error: 0 };
-  o.ships.forEach((s) => {
-    const info = boxItems(s.shipment_id);
-    if (s.status === 'OPEN' && !s.tracking_no) stats.wait += 1;
-    else if (s.status === 'OPEN' && s.tracking_no) stats.open += 1;
-    else if (s.status === 'PACKED' || s.status === 'DISPATCH_PENDING') stats.packed += 1;
-    if (s.dispatch_status === 'FAILED' || s.status === 'PARTIAL_DISPATCHED' || info.unpick > 0) stats.error += 1;
-  });
-  $('#kpiWait').textContent = String(stats.wait);
-  $('#kpiOpen').textContent = String(stats.open);
-  $('#kpiPacked').textContent = String(stats.packed);
-  $('#kpiError').textContent = String(stats.error);
+function renderPick() {
+  const st = pickStats();
+  $('#kpiPickAll').textContent = String(st.all);
+  $('#kpiPickNew').textContent = String(st.unprinted);
+  $('#kpiPickPrinted').textContent = String(st.printed);
+  $('#kpiPickPicking').textContent = String(st.picking);
+  const chips = $('#pickChips');
+  if (chips) chips.innerHTML = PICK_FILTERS.map(([k, label]) =>
+    '<button class="fc-chip' + (state.pick.filter === k ? ' on' : '') + '" type="button" data-pick-filter="' + k + '">' + esc(label) + '</button>').join('');
 
-  // 취소 경고 패널: 모든 박스의 UNPICK_REQUESTED 시리얼
-  const unpickRows = [];
-  o.ships.forEach((s) => {
-    o.serials.filter((ss) => ss.shipment_id === s.shipment_id && ss.unpick_requested).forEach((ss) => {
-      unpickRows.push({ ship: s, ss });
-    });
-  });
-  const up = $('#unpickPanel');
-  if (unpickRows.length) {
-    up.hidden = false;
-    up.innerHTML = '<b>취소로 박스에서 빼야 할 고유번호 ' + unpickRows.length + '개</b> — 실물을 꺼낸 뒤 [실물 회수 확인]을 누르세요' +
-      unpickRows.map(({ ship, ss }) =>
-        '<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
-        '<span class="badge err">' + esc(ss.serial_no) + '</span>' +
-        '<span class="dim small">' + esc(ship.box_label || ship.recipient_name || '') + ' · 박스 #' + ship.shipment_id + '</span>' +
-        '<button class="btn small" type="button" data-open-scan="' + ship.shipment_id + '">박스 열기</button></div>'
-      ).join('');
-  } else {
-    up.hidden = true; up.innerHTML = '';
-  }
-
-  const filter = o.filter;
-  const q = (o.search || '').trim().toLowerCase();
-  let boxes = o.ships.filter((s) => {
-    const info = boxItems(s.shipment_id);
-    if (filter === 'wait_tracking') return s.status === 'OPEN' && !s.tracking_no;
-    if (filter === 'open') return s.status === 'OPEN' && !!s.tracking_no;
-    if (filter === 'packed') return s.status === 'PACKED' || s.status === 'DISPATCH_PENDING';
-    if (filter === 'error') return s.dispatch_status === 'FAILED' || s.status === 'PARTIAL_DISPATCHED' || info.unpick > 0;
-    if (filter === 'done') return s.status === 'DISPATCHED';
-    if (filter === 'manual') return false;
-    return s.status !== 'DISPATCHED';
+  const q = (state.pick.search || '').trim().toLowerCase();
+  let list = state.pick.orders.filter((o) => {
+    if (state.pick.filter === 'unprinted') return !o.printed_at;
+    if (state.pick.filter === 'printed') return !!o.printed_at && o.stage !== 'PICKING';
+    if (state.pick.filter === 'picking') return o.stage === 'PICKING';
+    return true;
   });
   if (q) {
-    boxes = boxes.filter((s) => {
-      const info = boxItems(s.shipment_id);
-      const hay = [s.box_label, s.recipient_name, s.tracking_no, s.recipient_phone, s.recipient_address, ...info.orderIds].join(' ').toLowerCase();
-      return hay.includes(q);
-    });
+    list = list.filter((o) => [o.order_id, o.receiver_name, o.receiver_phone, o.receiver_address, o.shipping_memo].join(' ').toLowerCase().includes(q));
   }
-  // 송장 대기는 shipment_id 오름차순(로젠 엑셀·송장 붙여넣기 순서와 같게)
-  if (filter === 'wait_tracking') boxes.sort((a, b) => a.shipment_id - b.shipment_id);
-  else boxes.sort((a, b) => b.shipment_id - a.shipment_id);
-
-  const showManual = filter === 'all' || filter === 'manual';
-  $('#manualListWrap').hidden = !(showManual && o.manual.length > 0);
-  if (showManual) renderManualList();
-
-  const list = $('#boxList');
-  if (boxes.length === 0) {
-    list.innerHTML = '<div class="panel panel-pad dim" style="grid-column:1/-1">보여 줄 박스가 없습니다.' +
-      (filter === 'wait_tracking' ? ' 모든 박스에 송장번호가 입력됐습니다.' : '') + '</div>';
+  // 미출력 신규를 먼저, 그 다음 최신 주문
+  list.sort((a, b) => {
+    const an = a.printed_at ? 1 : 0, bn = b.printed_at ? 1 : 0;
+    if (an !== bn) return an - bn;
+    return String(b.ordered_at || '').localeCompare(String(a.ordered_at || ''));
+  });
+  const wrap = $('#pickList');
+  if (!list.length) {
+    wrap.innerHTML = '<div class="panel panel-pad dim" style="grid-column:1/-1">대기 중인 주문서가 없습니다. 새 주문이 들어오면 여기에 펄스와 소리로 알려줍니다.</div>';
   } else {
-    list.innerHTML = boxes.map(boxCardHtml).join('');
+    wrap.innerHTML = list.map(pickCardHtml).join('');
   }
-  $('#outCount').textContent = '박스 ' + boxes.length + '개' + (o.manual.length ? ' · 수동 출고 ' + o.manual.length + '건' : '');
+  $('#pickCount').textContent = '주문서 ' + list.length + '장' + (st.unprinted ? ' · 신규 ' + st.unprinted + '장' : '');
 }
 
-function boxCardHtml(s) {
-  const info = boxItems(s.shipment_id);
-  const cls = info.unpick ? 'warn' : (s.status === 'PACKED' || s.status === 'DISPATCH_PENDING') ? 'packed' : (s.status === 'DISPATCHED' || s.status === 'PARTIAL_DISPATCHED') ? 'done' : '';
-  const pct = info.needed ? Math.round((info.boxed / info.needed) * 100) : 0;
-  const linkBadges = info.links.map((l) => {
-    const lt = l.link_type === 'PRIMARY' ? '대표' : l.link_type === 'MERGED_ADDITION' ? '합포장' : '분리';
-    const cn = l.link_type === 'PRIMARY' ? '' : ' blue';
-    return '<span class="badge' + cn + '">' + lt + ' ' + esc(l.order_id.slice(-6)) + '</span>';
-  }).join('');
-  const statusBadge = s.status === 'OPEN'
-    ? (s.tracking_no ? '<span class="badge blue">OPEN · 합포장 가능</span>' : '<span class="badge warn">송장 대기</span>')
-    : s.status === 'PACKED' ? '<span class="badge ok">출고 완료 · 발송 대기</span>'
-    : s.status === 'DISPATCH_PENDING' ? '<span class="badge blue">발송처리 중</span>'
-    : s.status === 'DISPATCHED' ? '<span class="badge ok">발송 완료</span>'
-    : s.status === 'PARTIAL_DISPATCHED' ? '<span class="badge err">부분 발송 — 확인 필요</span>'
-    : s.status === 'VOIDED' ? '<span class="badge gray">무효(VOIDED)</span>' : '<span class="badge">' + esc(s.status) + '</span>';
-  const failBadge = s.dispatch_status === 'FAILED'
-    ? '<span class="badge err">발송 실패' + (s.dispatch_refusal_code ? ' · ' + esc(s.dispatch_refusal_code) : '') + '</span>' : '';
-  const actions = [];
-  if (s.status !== 'VOIDED') actions.push('<button class="btn small' + (s.status === 'OPEN' ? ' primary' : '') + '" type="button" data-open-scan="' + s.shipment_id + '">' + (s.status === 'OPEN' ? '박스 열기(스캔)' : '박스 보기') + '</button>');
-  if (s.status === 'OPEN') actions.push('<button class="btn small" type="button" data-track-edit="' + s.shipment_id + '" title="' + (s.tracking_no ? '이 박스의 송장번호를 바꿉니다' : '이 박스에만 송장번호를 넣습니다') + '">' + (s.tracking_no ? '송장 수정' : '송장 입력') + '</button>');
-  if (s.status === 'OPEN' && info.links.length >= 2) actions.push('<button class="btn small" type="button" data-split-box="' + s.shipment_id + '">새 박스로 분리</button>');
-  if (s.status === 'OPEN' && info.remaining === 0 && info.needed > 0 && info.unpick === 0 && s.tracking_no) actions.push('<button class="btn small" type="button" data-pack-box="' + s.shipment_id + '">출고 완료</button>');
-  if ((s.status === 'PACKED' || s.status === 'DISPATCH_PENDING') && s.tracking_no) actions.push('<button class="btn small primary" type="button" data-dispatch-box="' + s.shipment_id + '">카페24 발송처리</button>');
-  if (s.status === 'PACKED' || s.status === 'DISPATCH_PENDING') actions.push('<button class="btn small ghost" type="button" data-unpack-box="' + s.shipment_id + '">박스 열기(되돌리기)</button>');
-  if (s.status === 'OPEN' && info.links.length === 0) actions.push('<button class="btn small danger" type="button" data-void-box="' + s.shipment_id + '">무효 처리</button>');
-  return '<div class="box-card ' + cls + '" data-box-card="' + s.shipment_id + '">' +
-    '<h3>' + esc(s.box_label || s.recipient_name || '박스') + ' <span class="dim small mono">#' + s.shipment_id + '</span> ' + statusBadge + failBadge + '</h3>' +
-    '<div class="box-track' + (s.tracking_no ? '' : ' none') + '">' + (s.tracking_no ? esc(s.tracking_no) : '송장번호 없음') + '</div>' +
-    '<div class="box-addr">' + esc(s.recipient_phone || '') + (s.recipient_address ? ' · ' + esc(s.recipient_address) : '') + (s.shipping_memo ? '<br>메모: ' + esc(s.shipping_memo) : '') + '</div>' +
-    '<div class="box-orders">' + linkBadges + '</div>' +
-    (info.unpick ? '<div class="badge err">박스에서 빼세요 · 고유번호 ' + info.unpick + '개</div>' : '') +
-    '<div class="box-prog"><span class="mono">' + info.boxed + ' / ' + info.needed + '</span><div class="bar' + (info.remaining === 0 && info.needed > 0 ? ' done' : '') + '"><i style="width:' + pct + '%"></i></div><span class="dim small">주문 ' + info.orderIds.length + '건</span></div>' +
-    '<div class="box-actions">' + actions.join('') + '</div>' +
+function pickCardHtml(o) {
+  const isNew = !o.printed_at;
+  const cls = (isNew ? ' is-new' : '') + (o.stage === 'PICKING' ? ' is-picking' : '');
+  const total = pickItemsOf(o.order_id).reduce((a, it) => a + (it.item_status === 'CANCELED' ? 0 : Math.max(0, it.ordered_qty - it.canceled_qty - it.shipped_qty)), 0);
+  const hold = String(o.cafe24_status || '').toUpperCase() === 'N22';
+  return '<div class="order-card' + cls + '" data-order-card="' + esc(o.order_id) + '">' +
+    '<div class="order-head"><span class="order-oid">' + esc(o.order_id) + '</span>' +
+      (isNew ? '<span class="badge new">신규 · 미출력</span>' : '<span class="badge printed">인쇄됨</span>') +
+      (o.stage === 'PICKING' ? '<span class="badge blue">피킹 중</span>' : '') +
+      carrierBadge(o.carrier_kind, o.carrier_name) +
+      (hold ? '<span class="badge err">배송보류 N22</span>' : '') +
+    '</div>' +
+    '<div class="order-sub"><span>' + esc(kstDateTime(o.ordered_at)) + '</span><span>·</span><span>총 ' + fmtNum(total) + '개</span></div>' +
+    '<div class="order-recv"><b>' + esc(o.receiver_name || '-') + '</b><span class="mono small">' + esc(o.receiver_phone || '') + '</span></div>' +
+    (o.receiver_address ? '<div class="order-addr">' + esc(o.receiver_address) + '</div>' : '') +
+    (o.shipping_memo ? '<div class="order-addr"><b>메모:</b> ' + esc(o.shipping_memo) + '</div>' : '') +
+    '<div class="order-items">' + pickItemRowsHtml(o.order_id) + '</div>' +
+    '<div class="order-actions">' +
+      '<button class="btn small primary" type="button" data-open-pick="' + esc(o.order_id) + '">피킹 열기</button>' +
+      '<button class="btn small" type="button" data-print-order="' + esc(o.order_id) + '">' + (o.printed_at ? '주문서 재인쇄' : '주문서 인쇄') + '</button>' +
+      (o.printed_at ? '<button class="btn small ghost" type="button" data-unprint-order="' + esc(o.order_id) + '" title="미출력으로 되돌려 신규 펄스를 다시 켭니다">미출력으로</button>' : '') +
+    '</div>' +
   '</div>';
 }
 
-function renderManualList() {
-  const wrap = $('#manualList');
-  const rows = state.out.manual;
-  if (!rows.length) { wrap.innerHTML = '<div class="dim small">수동 출고 대상 주문이 없습니다.</div>'; return; }
-  const kindLabel = { QUICK: '퀵배송', VISIT: '방문 수령', FIXCON: '픽스콘(자체배송)', OTHER: '기타(수동)' };
-  wrap.innerHTML = rows.map((o) => {
-    const items = state.out.orderItems.filter((it) => it.order_id === o.order_id && it.item_status !== 'CANCELED' &&
-      Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0)) > 0);
-    return '<div class="manual-card">' +
-      '<div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap"><b>' + esc(o.receiver_name || '') + '</b>' +
-      '<span class="badge warn">' + esc(kindLabel[o.carrier_kind] || o.carrier_kind || '') + '</span></div>' +
-      '<div class="dim small mono">' + esc(o.order_id) + ' · ' + esc(kstDateTime(o.ordered_at)) + '</div>' +
-      '<div class="dim small">' + esc(o.receiver_phone || '') + ' ' + esc(o.receiver_address || '') + '</div>' +
-      '<ul style="margin:6px 0 0;padding-left:16px;list-style:disc">' + items.map((it) =>
-        '<li>' + esc(itemName(it.sku)) + ' × ' + Math.max(0, it.ordered_qty - it.canceled_qty - it.shipped_qty) + '</li>').join('') + '</ul>' +
+/* ---------- 피킹 모달 ---------- */
+function normalizeOrderCode(raw) {
+  return String(raw || '').trim().replace(/\s+/g, '');
+}
+function orderIdFromCode(raw) {
+  const v = normalizeOrderCode(raw).replace(/^[-]+|[-]+$/g, '');
+  if (/^\d{8}-\d{5,9}$/.test(v)) return v;
+  return '';
+}
+
+async function openPick(orderId, alert) {
+  let res;
+  try { res = await rpc('fc_pick_open_order', { p_order_id: orderId }); }
+  catch (err) {
+    playErr();
+    flash('err', '열 수 없음', esc(err.message || ''));
+    toast(err.message || '주문서를 열 수 없습니다', 'err', 3600);
+    return;
+  }
+  const serials = await fetchIn('fc_pick_serials', '*', 'order_id', [orderId], { filter: (q) => q.is('released_at', null), limit: 200 });
+  const ctl = showModal({
+    title: '피킹 · ' + res.order_id, wide: true, cls: 'pick-modal',
+    subHtml: '<span>' + esc(res.receiver_name || '') + '</span> · ' + carrierBadge(res.carrier_kind, res.carrier_name) +
+      ' · ' + (res.printed_at ? '주문서 인쇄됨' : '<span class="badge new">미출력</span>') +
+      (res.already_picked ? ' · <span class="badge ok">1차 피킹 완료</span>' : ''),
+    bodyHtml: '<div id="pickModalBody"></div>',
+    onClose: () => { state.pick.ctx = null; }
+  });
+  state.pick.ctx = { orderId, res, serials: serials || [], alert: alert || null, ctl };
+  renderPickModal();
+  if (state.view === 'pick') loadPick().catch(() => {});
+}
+
+function reloadPickCtx() {
+  const ctx = state.pick.ctx;
+  if (!ctx) return Promise.resolve();
+  return Promise.all([
+    rpc('fc_pick_open_order', { p_order_id: ctx.orderId }).catch((err) => ({ ok: false, error: err.code || 'error', message: err.message })),
+    fetchIn('fc_pick_serials', '*', 'order_id', [ctx.orderId], { filter: (q) => q.is('released_at', null), limit: 200 })
+  ]).then(([res, serials]) => {
+    if (!state.pick.ctx) return;
+    state.pick.ctx.res = res;
+    if (Array.isArray(serials)) state.pick.ctx.serials = serials;
+  });
+}
+
+function renderPickModal() {
+  const ctx = state.pick.ctx;
+  if (!ctx || !ctx.ctl) return;
+  const body = $('#pickModalBody', ctx.ctl.modal);
+  if (!body) return;
+  const res = ctx.res || {};
+  if (res.ok === false) {
+    body.innerHTML = '<div class="pick-alert err">' + esc(res.message || '주문서를 열 수 없습니다') + '</div>' +
+      '<div style="display:flex;gap:6px"><button class="btn" type="button" data-pick-close>닫기</button></div>';
+    const b = $('[data-pick-close]', body); if (b) b.addEventListener('click', () => ctx.ctl.close());
+    return;
+  }
+  const items = res.items || [];
+  const totalNeed = items.reduce((a, it) => a + (it.item_status === 'CANCELED' ? 0 : Math.max(0, it.needed || 0)), 0);
+  const totalPicked = items.reduce((a, it) => a + Math.min(Math.max(0, it.needed || 0), it.picked_qty || 0), 0);
+  const allDone = totalNeed > 0 && totalPicked >= totalNeed;
+  const lines = items.map((it) => {
+    const need = Math.max(0, it.needed || 0);
+    const picked = Math.max(0, it.picked_qty || 0);
+    const canceled = it.item_status === 'CANCELED' || need === 0;
+    const done = !canceled && picked >= need && need > 0;
+    const pct = need ? Math.min(100, Math.round((picked / need) * 100)) : (canceled ? 100 : 0);
+    const chips = (ctx.serials || []).filter((s) => s.order_item_id === it.order_item_id).map((s) =>
+      '<span class="pick-serial-chip">' + esc(s.serial_no) + ' <button type="button" data-pick-unscan-serial="' + esc(s.serial_no) + '" data-oi="' + esc(it.order_item_id) + '" title="스캔 취소">✕</button></span>').join('');
+    return '<div class="pick-line' + (done ? ' done' : '') + (canceled ? ' zero' : '') + '">' +
+      thumbHtml(it.sku, 'lg', it.image_url) +
+      '<div class="pick-line-main">' +
+        '<div class="pick-line-name">' + esc(it.product_name || itemName(it.sku) || it.sku) + '</div>' +
+        '<div class="pick-line-meta">' + esc(it.option_name || '') + (it.option_name ? ' · ' : '') + 'SKU ' + esc(it.sku || '-') +
+          (it.cafe24_variant_code ? ' · <span class="mono">' + esc(it.cafe24_variant_code) + '</span>' : '') +
+          (canceled ? ' · <span class="badge gray">취소</span>' : '') + '</div>' +
+        '<div class="pick-bar"><i style="width:' + pct + '%"></i></div>' +
+        (chips ? '<div class="pick-serial-chips">' + chips + '</div>' : '') +
+      '</div>' +
+      '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">' +
+        '<div class="pick-line-count' + (done ? ' done' : '') + '">' + fmtNum(picked) + ' / ' + fmtNum(need) + '</div>' +
+        (!canceled ? '<button class="btn small ghost" type="button" data-pick-undo-item="' + esc(it.order_item_id) + '"' + (picked <= 0 ? ' disabled' : '') + '>되돌리기</button>' : '') +
+      '</div>' +
     '</div>';
-  }).join('');
+  }).join('') || '<div class="dim">품목이 없습니다.</div>';
+
+  const alert = ctx.alert;
+  body.innerHTML =
+    '<div class="pick-summary">' +
+      '<div><b>피킹 진행</b> <span class="mono">' + fmtNum(totalPicked) + ' / ' + fmtNum(totalNeed) + '</span> ' +
+        (allDone ? '<span class="badge ok">피킹 완료</span>' : '') + '</div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn small" type="button" id="pickPrintBtn">' + (res.printed_at ? '주문서 재인쇄' : '주문서 인쇄') + '</button>' +
+        '<button class="btn small ghost" type="button" data-pick-close>닫기</button>' +
+      '</div>' +
+    '</div>' +
+    (res.already_picked
+      ? '<div class="pick-alert info">이미 1차 피킹이 끝난 주문서입니다. <b>발송 대기</b> 탭에서 송장 입력·2차 검수를 진행하세요.</div>'
+      : '<div class="pick-scanbar">' +
+          '<input id="pickItemInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ' +
+            'placeholder="물건 바코드 스캔 (고유번호 FC… 또는 품목코드 P…)" aria-label="물건 바코드 스캔" />' +
+          '<button class="btn primary" type="button" id="pickItemScanBtn">스캔</button>' +
+        '</div>') +
+    '<div id="pickAlert">' + (alert ? '<div class="pick-alert ' + alert.kind + '">' + esc(alert.text) + '</div>' : '') + '</div>' +
+    '<div class="pick-lines">' + lines + '</div>';
+
+  const input = $('#pickItemInput', body);
+  if (input) {
+    input.focus();
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitPickItemScan(); }
+    });
+    const btn = $('#pickItemScanBtn', body);
+    if (btn) btn.addEventListener('click', submitPickItemScan);
+  }
+  const closeBtn = $('[data-pick-close]', body);
+  if (closeBtn) closeBtn.addEventListener('click', () => ctx.ctl.close());
+  const printBtn = $('#pickPrintBtn', body);
+  if (printBtn) printBtn.addEventListener('click', () => printOrderSheet(ctx.orderId));
+  body.addEventListener('click', async (e) => {
+    const un = e.target.closest('[data-pick-unscan-serial]');
+    const ui = e.target.closest('[data-pick-undo-item]');
+    if (un) {
+      try {
+        await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: un.dataset.oi, p_serial_no: un.dataset.pickUnscanSerial });
+        playOk(); ctx.alert = { kind: 'info', text: '스캔을 취소했습니다: ' + un.dataset.pickUnscanSerial };
+        await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
+      } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
+    } else if (ui) {
+      try {
+        await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: ui.dataset.pickUndoItem, p_serial_no: null });
+        playOk(); ctx.alert = { kind: 'info', text: '수량을 1 되돌렸습니다' };
+        await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
+      } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
+    }
+  });
 }
 
-/* ---------- 박스 동작 ---------- */
-async function actPack(shipmentId) {
+async function submitPickItemScan() {
+  const ctx = state.pick.ctx;
+  if (!ctx) return;
+  const input = $('#pickItemInput', ctx.ctl && ctx.ctl.modal);
+  if (!input) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  input.value = '';
+  const dec = decodeSerialScan(raw);
+  // 고유번호 형태(FC...)인데 체크섬이 틀리면 거절. 그 외는 품목코드로 시도.
+  if (dec.looksSerial && !dec.valid) {
+    playErr();
+    ctx.alert = { kind: 'err', text: '고유번호 체크섬이 맞지 않습니다: ' + (dec.serial || raw) };
+    renderPickModal(); return;
+  }
+  const code = dec.valid ? dec.serial : raw;
   try {
-    const res = await rpc('fc_pack_shipment', { p_shipment_id: shipmentId });
-    toast('출고 완료(PACKED) — 주문 ' + res.order_count + '건 / 시리얼 ' + res.serial_count + '개', 'ok');
-    await loadOutbound();
-    return true;
-  } catch (err) { toast(err.message, 'err', 3600); return false; }
+    const res = await rpc('fc_pick_scan', { p_order_id: ctx.orderId, p_code: code });
+    playOk();
+    flash('ok', res.all_done ? '피킹 완료' : '통과', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
+    if (res.all_done) {
+      ctx.alert = { kind: 'ok', text: '모든 수량을 채웠습니다 — 발송 대기로 이동합니다' };
+      renderPickModal();
+      toast('피킹 완료 · ' + ctx.orderId + ' → 발송 대기로 이동', 'ok', 2600);
+      const ctl = ctx.ctl;
+      setTimeout(() => { try { ctl.close(); } catch (e) {} if (state.view === 'pick') switchView('ready'); else loadPick().catch(() => {}); }, 650);
+      return;
+    }
+    ctx.alert = { kind: 'ok', text: '통과 · ' + (res.display_name || res.sku) + ' (' + res.picked_qty + '/' + res.needed + ')' };
+    await reloadPickCtx(); renderPickModal();
+    if (state.view === 'pick') loadPick().catch(() => {});
+  } catch (err) {
+    playErr();
+    flash('err', '거절', esc(err.message || '스캔 실패'));
+    ctx.alert = { kind: 'err', text: err.message || '스캔할 수 없습니다' };
+    renderPickModal();
+  }
 }
 
-async function actUnpack(shipmentId) {
-  const reason = prompt('박스를 다시 열 이유 (선택)', '');
-  if (reason === null) return;
+/* =====================================================================
+   2. 발송 대기 (짝짓기 · 송장 · 2차 검수)
+   ===================================================================== */
+const READY_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '일부 검수됨']];
+
+async function loadReady() {
+  const { data: orders, error } = await sb.from('fc_orders').select('*')
+    .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
+    .order('ordered_at', { ascending: false }).limit(200);
+  if (error) throw new Error(error.message);
+  const list = orders || [];
+  const ids = list.map((o) => o.order_id);
+  const items = ids.length ? await fetchIn('fc_order_items', '*', 'order_id', ids, { chunk: 40, limit: 2000 }) : [];
+  let links = [];
+  if (ids.length) {
+    links = await fetchIn('fc_shipment_orders', '*', 'order_id', ids, { filter: (q) => q.is('removed_at', null), limit: 1000 });
+  }
+  const shipIds = Array.from(new Set(links.map((l) => l.shipment_id)));
+  let ships = [];
+  if (shipIds.length) {
+    ships = await fetchIn('fc_shipments', '*', 'shipment_id', shipIds, { filter: (q) => q.neq('status', 'VOIDED'), limit: 500 });
+  }
+  const { count } = await sb.from('fc_orders').select('order_id', { count: 'exact', head: true }).eq('stage', 'PACKED');
+  state.ready.orders = list;
+  state.ready.items = items;
+  state.ready.links = links;
+  state.ready.shipments = new Map(ships.map((s) => [s.shipment_id, s]));
+  state.ready.packedCount = count || 0;
+  // 없어진 주문은 선택에서 제거
+  const idSet = new Set(ids);
+  state.ready.selected = new Set(Array.from(state.ready.selected).filter((id) => idSet.has(id)));
+  renderReady();
+}
+
+function readyGroupData() {
+  const o = state.ready;
+  const linkByOrder = new Map();
+  o.links.forEach((l) => { if (o.shipments.has(l.shipment_id)) linkByOrder.set(l.order_id, l); });
+  const orderMap = new Map(o.orders.map((x) => [x.order_id, x]));
+  const groups = new Map(); // shipment_id -> {ship, links:[link], orders:[order]}
+  const singles = [];
+  o.orders.forEach((ord) => {
+    const l = linkByOrder.get(ord.order_id);
+    if (l) {
+      const g = groups.get(l.shipment_id) || { ship: o.shipments.get(l.shipment_id), links: [], orders: [] };
+      g.links.push(l); g.orders.push(ord);
+      groups.set(l.shipment_id, g);
+    } else {
+      singles.push(ord);
+    }
+  });
+  // 한 주문만 들어있는 그룹도 묶음 카드(1장)로 표시(송장만 있는 단건 패키지)
+  return { groups: Array.from(groups.values()), singles, linkByOrder };
+}
+
+function renderReady() {
+  const o = state.ready;
+  const { groups, singles } = readyGroupData();
+  const groupedOrderCount = groups.reduce((a, g) => a + g.orders.length, 0);
+  $('#kpiReadyAll').textContent = String(o.orders.length);
+  $('#kpiReadySingle').textContent = String(singles.length);
+  $('#kpiReadyGrouped').textContent = String(groups.length);
+  $('#kpiReadyPacked').textContent = String(o.packedCount);
+  const chips = $('#readyChips');
+  if (chips) chips.innerHTML = READY_FILTERS.map(([k, label]) =>
+    '<button class="fc-chip' + (o.filter === k ? ' on' : '') + '" type="button" data-ready-filter="' + k + '">' + esc(label) + '</button>').join('');
+
+  const q = (o.search || '').trim().toLowerCase();
+  const shipMatch = (ship, ordList) => {
+    if (!q) return true;
+    const hay = [ship && ship.tracking_no, ship && ship.recipient_name, ...ordList.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address].join(' '))].join(' ').toLowerCase();
+    return hay.includes(q);
+  };
+  let cards = [];
+  groups.forEach((g) => {
+    const someVerified = g.links.some((l) => l.verified_at);
+    const allVerified = g.ship && g.ship.status === 'PACKED';
+    if (o.filter === 'single') return;
+    if (o.filter === 'grouped' && g.orders.length < 2) return;
+    if (o.filter === 'verified' && !someVerified) return;
+    if (!shipMatch(g.ship, g.orders)) return;
+    cards.push({ kind: 'group', ship: g.ship, links: g.links, orders: g.orders, someVerified, allVerified, ts: Math.max(...g.orders.map((x) => new Date(x.ordered_at || 0).getTime())) });
+  });
+  singles.forEach((ord) => {
+    if (o.filter === 'grouped' || o.filter === 'verified') return;
+    if (!shipMatch(null, [ord])) return;
+    cards.push({ kind: 'single', orders: [ord], links: [], ts: new Date(ord.ordered_at || 0).getTime() });
+  });
+  cards.sort((a, b) => b.ts - a.ts);
+
+  const wrap = $('#readyList');
+  if (!cards.length) {
+    wrap.innerHTML = '<div class="panel panel-pad dim">발송 대기 중인 주문서가 없습니다. 1차 피킹을 마치면 여기로 옵니다.</div>';
+  } else {
+    wrap.innerHTML = cards.map(readyCardHtml).join('');
+  }
+  $('#readyCount').textContent = '주문서 ' + o.orders.length + '장 · 묶음 ' + groups.length + '개';
+  updateReadyBulkBar();
+}
+
+function readyOrderRowHtml(ord, links, ship) {
+  const o = state.ready;
+  const link = links.find((l) => l.order_id === ord.order_id);
+  const verified = !!(link && link.verified_at);
+  const sel = o.selected.has(ord.order_id);
+  const items = o.items.filter((it) => it.order_id === ord.order_id && it.item_status !== 'CANCELED' && Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0)) > 0);
+  const itemChips = items.map((it) => '<span class="ready-item">' + thumbHtml(it.sku, 'sm') +
+    '<span>' + esc(itemName(it.sku) || it.product_name || it.sku) + ' <b class="mono">× ' + Math.max(0, it.ordered_qty - it.canceled_qty - it.shipped_qty) + '</b></span></span>').join('');
+  const manual = MANUAL_KINDS.includes(ord.carrier_kind);
+  return '<div class="ready-order' + (verified ? ' verified' : '') + (sel ? ' sel' : '') + '" data-ready-order="' + esc(ord.order_id) + '">' +
+    '<input type="checkbox" data-ready-check="' + esc(ord.order_id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(ord.order_id) + ' 선택" />' +
+    '<div class="ready-order-main">' +
+      '<div class="ready-order-head">' +
+        '<span class="oid">' + esc(ord.order_id) + '</span>' +
+        carrierBadge(ord.carrier_kind, ord.carrier_name) +
+        '<span class="dim small">' + esc(kstDateTime(ord.ordered_at)) + '</span>' +
+        (verified ? '<span class="badge ok">2차 검수 완료</span>' : '') +
+      '</div>' +
+      '<div class="dim small">' + esc(ord.receiver_name || '') + ' · ' + esc(ord.receiver_phone || '') + (ord.receiver_address ? ' · ' + esc(ord.receiver_address) : '') + (ord.shipping_memo ? ' · 메모: ' + esc(ord.shipping_memo) : '') + '</div>' +
+      '<div class="ready-items">' + itemChips + '</div>' +
+      '<div class="ready-actions">' +
+        '<button class="btn small ghost" type="button" data-print-order="' + esc(ord.order_id) + '">주문서 재인쇄</button>' +
+        (manual ? '<button class="btn small" type="button" data-manual-ship="' + esc(ord.order_id) + '">무송장 출고 완료</button>' : '') +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function readyCardHtml(c) {
+  if (c.kind === 'single') {
+    const ord = c.orders[0];
+    const manual = MANUAL_KINDS.includes(ord.carrier_kind);
+    return '<div class="ready-group ungrouped" data-group-card="single:' + esc(ord.order_id) + '">' +
+      '<div class="ready-group-head"><span class="badge gray">단건</span><span class="track-pill none">송장 미입력</span>' +
+        '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">' +
+          '<button class="btn small" type="button" data-order-track="' + esc(ord.order_id) + '">송장 입력</button>' +
+          (manual ? '<button class="btn small" type="button" data-manual-ship="' + esc(ord.order_id) + '">무송장 출고 완료</button>' : '') +
+        '</div></div>' +
+      readyOrderRowHtml(ord, [], null) +
+    '</div>';
+  }
+  const ship = c.ship || {};
+  const cls = 'grp-c' + (Number(ship.shipment_id || 0) % 8);
+  const verifiedCount = c.links.filter((l) => l.verified_at).length;
+  const total = c.orders.length;
+  const st = ship.status === 'PACKED' ? '<span class="badge ok">검수 완료</span>' : (verifiedCount ? '<span class="badge blue">검수 ' + verifiedCount + '/' + total + '</span>' : '<span class="badge warn">검수 전</span>');
+  return '<div class="ready-group ' + cls + '" data-group-card="ship:' + esc(ship.shipment_id) + '">' +
+    '<div class="ready-group-head">' +
+      '<span class="grp-chip">묶음 #' + esc(ship.shipment_id) + ' · ' + total + '장</span>' +
+      '<span class="track-pill' + (ship.tracking_no ? '' : ' none') + '">' + (ship.tracking_no ? esc(ship.tracking_no) : '송장 미입력') + '</span>' +
+      st +
+      '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">' +
+        '<button class="btn small primary" type="button" data-group-track="' + esc(ship.shipment_id) + '">' + (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>' +
+        '<button class="btn small" type="button" data-unpair="' + esc(ship.shipment_id) + '">짝짓기 해제</button>' +
+      '</div>' +
+    '</div>' +
+    c.orders.map((ord) => readyOrderRowHtml(ord, c.links, ship)).join('') +
+  '</div>';
+}
+
+function updateReadyBulkBar() {
+  const sel = Array.from(state.ready.selected);
+  $('#readySelInfo').textContent = '선택 ' + sel.length + '장';
+  $('#btnPairSelected').disabled = sel.length < 2;
+  const { linkByOrder } = readyGroupData();
+  const canUnpair = sel.some((id) => linkByOrder.has(id));
+  $('#btnUnpairSelected').disabled = !canUnpair;
+  const all = state.ready.orders.length;
+  const cb = $('#readySelectAll');
+  if (cb) { cb.checked = all > 0 && sel.length === all; cb.indeterminate = sel.length > 0 && sel.length < all; }
+}
+
+async function actPairSelected() {
+  const ids = Array.from(state.ready.selected);
+  if (ids.length < 2) return;
   try {
-    await rpc('fc_unpack_shipment', { p_shipment_id: shipmentId, p_reason: reason || '' });
-    toast('박스를 OPEN 으로 되돌렸습니다', 'ok');
-    await loadOutbound();
-  } catch (err) { toast(err.message, 'err', 3600); }
+    const res = await rpc('fc_pair_orders', { p_order_ids: ids });
+    playOk();
+    toast('주문서 ' + ids.length + '장을 묶음 #' + res.shipment_id + ' 로 짝지었습니다', 'ok');
+    state.ready.selected.clear();
+    await loadReady();
+  } catch (err) { playErr(); toast(err.message || '짝짓기 실패', 'err', 4200); }
 }
 
-async function actVoid(shipmentId) {
-  if (!confirm('활성 주문이 없는 박스를 무효(VOIDED) 처리할까요? 송장번호는 다시 쓰지 않습니다.')) return;
+async function actUnpair(shipmentId) {
+  if (!confirm('묶음 #' + shipmentId + ' 의 짝짓기를 해제할까요?\n해제하면 입력된 송장·2차 검수는 초기화됩니다.')) return;
   try {
-    await rpc('fc_void_shipment', { p_shipment_id: shipmentId, p_reason: 'WMS 수동 무효' });
-    toast('박스를 무효 처리했습니다', 'ok');
-    await loadOutbound();
-  } catch (err) { toast(err.message, 'err', 3600); }
+    await rpc('fc_unpair_shipment', { p_shipment_id: Number(shipmentId) });
+    toast('묶음 #' + shipmentId + ' 짝짓기를 해제했습니다', 'ok');
+    await loadReady();
+  } catch (err) { playErr(); toast(err.message || '해제 실패', 'err', 4000); }
 }
 
-async function actDispatchShipment(shipmentId) {
+function openTrackingModal(shipmentId, info) {
+  const ship = info || (state.ready.shipments.get(Number(shipmentId)) || {});
+  const current = ship.tracking_no || '';
+  formModal({
+    title: current ? '송장번호 수정' : '송장번호 입력',
+    sub: (ship.shipment_id ? '묶음 #' + ship.shipment_id : '') + (ship.recipient_name ? ' · ' + ship.recipient_name : '') + (current ? ' · 현재 ' + current : ''),
+    narrow: true,
+    fields: [{
+      name: 'tracking_no', label: '송장번호 (숫자 8~14자리)', value: current, mono: true, span2: true,
+      placeholder: '예: 458412345678',
+      hint: '송장번호를 바꾸면 이미 시작된 2차 검수는 초기화됩니다(재검수 필요).'
+    }],
+    submitText: current ? '송장번호 수정' : '송장번호 입력',
+    onSubmit: async (v) => {
+      const tracking = String(v.tracking_no || '').replace(/[^0-9]/g, '');
+      if (!/^[0-9]{8,14}$/.test(tracking)) throw new Error('송장번호는 숫자 8~14자리여야 합니다.');
+      const res = await rpc('fc_set_tracking', { p_shipment_id: Number(shipmentId), p_tracking_no: tracking });
+      toast((current ? '송장번호를 수정했습니다 · ' : '송장번호를 입력했습니다 · ') + tracking + (res.reset_verification ? ' (검수 초기화 — 다시 검수하세요)' : ''), 'ok', 3200);
+      if (state.ready.verify && state.ready.verify.tracking !== tracking) { state.ready.verify = null; renderVerifyPanel(); }
+      await loadReady();
+    }
+  });
+}
+
+async function openOrderTracking(orderId) {
   try {
-    toast('카페24 발송처리 중…', '', 1200);
-    const res = await api('/wms/dispatch/shipment', { method: 'POST', body: { shipment_id: shipmentId } });
-    showDispatchResult(res);
-    await loadOutbound();
-  } catch (err) { toast(err.message, 'err', 3800); }
+    const res = await rpc('fc_ensure_order_shipment', { p_order_id: orderId });
+    await loadReady();
+    openTrackingModal(res.shipment_id);
+  } catch (err) { playErr(); toast(err.message || '송장 입력을 열 수 없습니다', 'err', 3800); }
 }
 
+async function actManualShip(orderId) {
+  if (!confirm('주문서 ' + orderId + ' 를 무송장 출고 완료할까요?\n(퀵배송·방문 수령·픽스콘 자체배송 등 송장 없이 나가는 주문)')) return;
+  try {
+    await rpc('fc_order_manual_ship', { p_order_id: orderId });
+    playOk(); flash('ok', '무송장 출고 완료', esc(orderId));
+    toast('무송장 출고 완료 — 완료·발송내역으로 이동했습니다', 'ok');
+    await loadReady();
+  } catch (err) { playErr(); toast(err.message || '출고 완료 실패', 'err', 4000); }
+}
+
+/* ---------- 2차 검수 ---------- */
+async function startVerify(trackingRaw) {
+  const tracking = String(trackingRaw || '').replace(/[^0-9]/g, '');
+  if (!/^[0-9]{8,14}$/.test(tracking)) { playErr(); toast('송장번호는 숫자 8~14자리여야 합니다', 'err'); return; }
+  try {
+    const res = await rpc('fc_lookup_tracking', { p_tracking_no: tracking });
+    state.ready.verify = { tracking, data: res };
+    renderVerifyPanel();
+    if (res.all_verified) {
+      toast('이 송장은 이미 2차 검수 완료된 묶음입니다', 'ok', 2600);
+    } else {
+      playOk();
+      flash('ok', '송장 확인', '<span class="mono">' + esc(tracking) + '</span> · 주문서 ' + res.total + '장 중 ' + (res.total - res.verified) + '장 남음');
+    }
+    const input = $('#verifyScanInput'); if (input) input.focus();
+  } catch (err) {
+    playErr(); flash('err', '송장 조회 실패', esc(err.message || ''));
+    toast(err.message || '이 송장번호로 등록된 묶음이 없습니다', 'err', 3600);
+    state.ready.verify = null; renderVerifyPanel();
+  }
+}
+
+function renderVerifyPanel() {
+  const panel = $('#verifyPanel');
+  const v = state.ready.verify;
+  if (!v) { panel.hidden = true; panel.innerHTML = ''; $('#verifyScanHint').textContent = '발송 대기 주문서를 체크박스로 골라 [짝짓기]·[송장 입력]을 한 뒤, 상단에 송장번호를 찍고 이어서 각 주문서의 주문서 바코드를 차례대로 찍으면 2차 최종 검수 완료됩니다.'; return; }
+  const d = v.data || {};
+  const orders = d.orders || [];
+  panel.hidden = false;
+  const all = d.all_verified;
+  panel.innerHTML =
+    '<div class="vp-head">' +
+      '<div><div class="vp-title">2차 최종 검수' + (all ? ' · 완료' : ' 진행 중') + '</div>' +
+        '<div class="vp-track">' + esc(d.shipment ? d.shipment.tracking_no : v.tracking) + '</div>' +
+        '<div class="vp-sub">묶음 #' + esc(d.shipment ? d.shipment.shipment_id : '') + ' · 주문서 ' + esc(d.verified) + ' / ' + esc(d.total) + ' 검수 · ' +
+          (all ? '이제 카페24 발송처리로 넘어가세요.' : '아래 주문서 바코드(주문번호)를 차례대로 스캔하세요.') + '</div></div>' +
+      '<button class="btn small ghost" type="button" id="verifyCloseBtn">검수 닫기</button>' +
+    '</div>' +
+    '<div class="vp-orders">' + orders.map((o) =>
+      '<div class="vp-order' + (o.verified_at ? ' verified' : '') + '">' +
+        '<div class="vp-oid">' + esc(o.order_id) + '</div>' +
+        '<div class="vp-recv">' + esc(o.receiver_name || '') + ' · ' + esc(o.receiver_phone || '') + ' · ' + Math.max(0, o.total_qty || 0) + '개</div>' +
+        '<div class="vp-status">' + (o.verified_at ? '검수 완료 ' + esc(kstDateTime(o.verified_at)) : '주문서 바코드를 스캔하세요') + '</div>' +
+      '</div>').join('') + '</div>';
+  const b = $('#verifyCloseBtn', panel);
+  if (b) b.addEventListener('click', closeVerify);
+  const hint = $('#verifyScanHint');
+  if (hint) hint.textContent = all ? '검수 완료 — 닫고 다음 송장을 스캔하세요.' : '주문서 바코드(주문번호, 예: 20261222-0000054)를 스캔하세요.';
+}
+
+function closeVerify() { state.ready.verify = null; renderVerifyPanel(); const i = $('#verifyScanInput'); if (i) i.focus(); }
+
+async function handleVerifyScanInput() {
+  const input = $('#verifyScanInput');
+  if (!input) return;
+  const raw = input.value.trim();
+  if (!raw) return;
+  input.value = '';
+  const v = state.ready.verify;
+  const oid = orderIdFromCode(raw);
+  if (oid && v) {
+    try {
+      const res = await rpc('fc_verify_order_in_shipment', { p_tracking_no: v.tracking, p_order_id: oid });
+      if (res.already) {
+        toast('이미 검수 완료된 주문서입니다: ' + oid, '', 2000); playOk();
+      } else {
+        playOk();
+        flash('ok', res.all_verified ? '2차 검수 완료' : '검수 통과', esc(oid) + (res.all_verified ? ' · 묶음 전체 검수 완료' : ' · ' + res.verified_count + '/' + res.total_count));
+      }
+      const fresh = await rpc('fc_lookup_tracking', { p_tracking_no: v.tracking });
+      state.ready.verify = { tracking: v.tracking, data: fresh };
+      renderVerifyPanel();
+      await loadReady();
+      if (res.all_verified) {
+        toast('2차 검수 완료(PACKED) — 완료·발송내역에서 카페24 발송처리하세요', 'ok', 3600);
+        const t = v.tracking;
+        setTimeout(() => { if (state.ready.verify && state.ready.verify.tracking === t && state.ready.verify.data.all_verified) closeVerify(); }, 1200);
+      }
+    } catch (err) {
+      playErr(); flash('err', '검수 거절', esc(err.message || ''));
+      toast(err.message || '검수할 수 없습니다', 'err', 3600);
+    }
+    return;
+  }
+  if (oid && !v) {
+    toast('먼저 송장번호를 스캔하세요. 그 다음 주문서 바코드를 찍습니다.', 'err', 3200);
+    playErr(); return;
+  }
+  // 숫자 = 송장번호
+  await startVerify(raw);
+}
+
+/* =====================================================================
+   3. 완료·발송내역
+   ===================================================================== */
+const DONE_FILTERS = [['all', '전체'], ['packed', '검수 완료'], ['shipped', '발송됨'], ['closed', '카페24 마감'], ['canceled', '취소']];
+
+async function loadDone() {
+  const range = state.done.range || '7d';
+  const nowMs = Date.now();
+  const fromMs = range === 'today' ? new Date(todayKst() + 'T00:00:00+09:00').getTime()
+    : range === 'yesterday' ? new Date(todayKst() + 'T00:00:00+09:00').getTime() - 24 * 3600 * 1000
+    : range === '7d' ? nowMs - 7 * 24 * 3600 * 1000 : 0;
+  // 최근 300건을 받아 클라이언트에서 기간(완료·검수·마감 시각)으로 거른다.
+  const { data: orders, error } = await sb.from('fc_orders').select('*')
+    .in('stage', ['PACKED', 'SHIPPED', 'CLOSED', 'CANCELED']).order('updated_at', { ascending: false }).limit(300);
+  if (error) throw new Error(error.message);
+  let list = orders || [];
+  if (range !== 'all') {
+    list = list.filter((o) => {
+      const t = new Date(o.closed_at || o.verified_at || o.updated_at || o.ordered_at || 0).getTime();
+      if (range === 'today') return t >= fromMs;
+      if (range === 'yesterday') return t >= fromMs && t < fromMs + 24 * 3600 * 1000;
+      return t >= fromMs;
+    });
+  }
+  const ids = list.map((o) => o.order_id);
+  const items = ids.length ? await fetchIn('fc_order_items', '*', 'order_id', ids, { chunk: 40, limit: 2000 }) : [];
+  let links = [];
+  if (ids.length) links = await fetchIn('fc_shipment_orders', '*', 'order_id', ids, { filter: (q) => q.is('removed_at', null), limit: 1000 });
+  const shipIds = Array.from(new Set(links.map((l) => l.shipment_id)));
+  const ships = shipIds.length ? await fetchIn('fc_shipments', '*', 'shipment_id', shipIds, { limit: 500 }) : [];
+  state.done.orders = list;
+  state.done.items = items;
+  state.done.links = links;
+  state.done.shipments = new Map(ships.map((s) => [s.shipment_id, s]));
+  renderDone();
+}
+
+function renderDone() {
+  const o = state.done;
+  const counts = { PACKED: 0, SHIPPED: 0, CLOSED: 0, CANCELED: 0 };
+  o.orders.forEach((x) => { if (counts[x.stage] != null) counts[x.stage] += 1; });
+  $('#kpiDonePacked').textContent = String(counts.PACKED);
+  $('#kpiDoneShipped').textContent = String(counts.SHIPPED);
+  $('#kpiDoneClosed').textContent = String(counts.CLOSED);
+  $('#kpiDoneCanceled').textContent = String(counts.CANCELED);
+  const chips = $('#doneChips');
+  if (chips) chips.innerHTML = DONE_FILTERS.map(([k, label]) =>
+    '<button class="fc-chip' + (o.filter === k ? ' on' : '') + '" type="button" data-done-filter="' + k + '">' + esc(label) + '</button>').join('');
+
+  const q = (o.search || '').trim().toLowerCase();
+  const linkByOrder = new Map(o.links.map((l) => [l.order_id, l]));
+  const wantStage = String(o.filter || 'all').toUpperCase();
+  let list = o.orders.filter((x) => o.filter === 'all' || x.stage === wantStage);
+  // 마지막 처리 시각(검수·마감·갱신) 최신순
+  const actMs = (x) => Math.max(new Date(x.verified_at || 0).getTime(), new Date(x.closed_at || 0).getTime(), new Date(x.updated_at || 0).getTime(), new Date(x.ordered_at || 0).getTime());
+  list = list.slice().sort((a, b) => actMs(b) - actMs(a));
+  if (q) {
+    list = list.filter((x) => {
+      const ship = (() => { const l = linkByOrder.get(x.order_id); return l ? o.shipments.get(l.shipment_id) : null; })();
+      return [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address, ship && ship.tracking_no].join(' ').toLowerCase().includes(q);
+    });
+  }
+  const wrap = $('#doneList');
+  if (!list.length) {
+    wrap.innerHTML = '<div class="panel panel-pad dim">조건에 맞는 주문이 없습니다.</div>';
+  } else {
+    wrap.innerHTML = list.map((ord) => {
+      const link = linkByOrder.get(ord.order_id);
+      const ship = link ? o.shipments.get(link.shipment_id) : null;
+      const items = o.items.filter((it) => it.order_id === ord.order_id && it.item_status !== 'CANCELED');
+      const itemChips = items.map((it) => '<span class="ready-item">' + thumbHtml(it.sku, 'sm') +
+        '<span>' + esc(itemName(it.sku) || it.product_name || it.sku) + ' <b class="mono">× ' + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)) + '</b></span></span>').join('');
+      const canDispatch = ord.stage === 'PACKED' && ship && ship.status === 'PACKED' && ship.tracking_no;
+      return '<div class="done-row" data-done-order="' + esc(ord.order_id) + '">' +
+        '<div class="done-main">' +
+          '<div class="done-head"><span class="oid">' + esc(ord.order_id) + '</span>' + stageBadge(ord.stage) + carrierBadge(ord.carrier_kind, ord.carrier_name) +
+            (ship && ship.tracking_no ? '<span class="track-pill">' + esc(ship.tracking_no) + '</span>' : '') +
+          '</div>' +
+          '<div class="done-meta">' + esc(ord.receiver_name || '') + ' · ' + esc(kstDateTime(ord.ordered_at)) +
+            (ord.close_reason ? ' · ' + esc(closeReasonKo(ord.close_reason)) : '') +
+            (ord.verified_at ? ' · 검수 ' + esc(kstDateTime(ord.verified_at)) : '') +
+            (ord.closed_at ? ' · 마감 ' + esc(kstDateTime(ord.closed_at)) : '') + '</div>' +
+          '<div class="done-items">' + itemChips + '</div>' +
+        '</div>' +
+        '<div class="done-actions">' +
+          (canDispatch ? '<button class="btn small primary" type="button" data-dispatch-group="' + esc(ship.shipment_id) + '">카페24 발송처리</button>' : '') +
+          '<button class="btn small ghost" type="button" data-print-order="' + esc(ord.order_id) + '">주문서 재인쇄</button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  }
+  $('#doneCount').textContent = '주문 ' + list.length + '건';
+}
+
+/* ---------- 카페24 발송처리 ---------- */
 function showDispatchResult(res) {
   const dry = res.dry_run;
-  const lines = [];
-  lines.push('<div class="kv">' +
+  const lines = ['<div class="kv">' +
     '<div><span>잡</span><b>' + esc(res.job_id) + '</b></div>' +
     '<div><span>처리 항목</span><b>' + esc(res.processed || 0) + '</b></div>' +
     '<div><span>성공(SENT)</span><b>' + esc(res.sent || 0) + '</b></div>' +
     '<div><span>이미 발송(ALREADY_SENT)</span><b>' + esc(res.already || 0) + '</b></div>' +
     '<div><span>거절(REFUSED)</span><b>' + esc(res.refused || 0) + '</b></div>' +
     '<div><span>실패(FAILED)</span><b>' + esc(res.failed || 0) + '</b></div>' +
-    '<div><span>DRY_RUN(생략)</span><b>' + esc(res.dry_run || 0) + '</b></div>' +
-    '</div>');
+    '<div><span>DRY_RUN(안전모드)</span><b>' + esc(res.dry_run === true ? '예 — 실제 전송 안 함' : (res.dry_run || 0)) + '</b></div>' +
+    '</div>'];
   if (dry) lines.push('<p class="muted" style="margin-top:10px">안전 모드(DRY_RUN)입니다. 카페24로 실제 발송처리 POST 는 보내지 않았고, 보낼 내용만 기록했습니다.</p>');
   if (res.final) lines.push('<p class="dim small" style="margin-top:8px">잡 상태: ' + esc(res.final.status) + ' (성공 ' + esc(res.final.success_count) + ' / 실패 ' + esc(res.final.fail_count) + ')</p>');
-  showModal({ title: '발송처리 결과', sub: '잡 #' + (res.job_id || ''), bodyHtml: lines.join(''), footHtml: '<button class="btn primary" type="button" data-close-modal>확인</button>' });
-  const ctl = modalStack[modalStack.length - 1];
+  const ctl = showModal({ title: '발송처리 결과', sub: '잡 #' + (res.job_id || ''), bodyHtml: lines.join(''), footHtml: '<button class="btn primary" type="button" data-close-modal>확인</button>' });
   $('[data-close-modal]', ctl.modal).addEventListener('click', ctl.close);
+}
+
+async function actDispatchGroup(shipmentId) {
+  try {
+    toast('카페24 발송처리 중…', '', 1200);
+    const res = await api('/wms/dispatch/shipment', { method: 'POST', body: { shipment_id: Number(shipmentId) } });
+    showDispatchResult(res);
+    await loadDone();
+  } catch (err) { toast(err.message, 'err', 3800); }
 }
 
 async function openDispatchJobs() {
   let jobs = [];
-  try {
-    const res = await api('/wms/dispatch/jobs?limit=20');
-    jobs = res.jobs || [];
-  } catch (err) { toast(err.message, 'err'); return; }
+  try { const res = await api('/wms/dispatch/jobs?limit=20'); jobs = res.jobs || []; }
+  catch (err) { toast(err.message, 'err'); return; }
   const rows = jobs.length ? jobs.map((j) => {
     const stCls = j.status === 'DONE' ? 'ok' : j.status === 'FAILED' ? 'err' : j.status === 'PARTIAL' ? 'warn' : 'blue';
-    return '<div class="queue-row">' +
-      '<div class="q-main"><div class="q-name">잡 #' + j.job_id + ' <span class="badge ' + stCls + '">' + esc(j.status) + '</span></div>' +
+    return '<div class="queue-row"><div class="q-main"><div class="q-name">잡 #' + j.job_id + ' <span class="badge ' + stCls + '">' + esc(j.status) + '</span></div>' +
       '<div class="dim small">' + esc(j.trigger_type) + ' · 요청 ' + esc(j.requested_by || '-') + ' · ' + esc(kstDateTime(j.requested_at)) +
-      ' · 박스 ' + (j.shipment_count || 0) + ' / 주문 ' + (j.order_count || 0) + ' · 성공 ' + (j.success_count || 0) + ' · 실패 ' + (j.fail_count || 0) + '</div></div>' +
+      ' · 묶음 ' + (j.shipment_count || 0) + ' / 주문 ' + (j.order_count || 0) + ' · 성공 ' + (j.success_count || 0) + ' · 실패 ' + (j.fail_count || 0) + '</div></div>' +
       '<div class="q-actions"><button class="btn small" type="button" data-job-view="' + j.job_id + '">항목 보기</button>' +
-      (['FAILED', 'PARTIAL', 'SKIPPED'].includes(j.status) || j.fail_count > 0 ? '<button class="btn small" type="button" data-job-retry="' + j.job_id + '">재시도</button>' : '') +
+      (j.fail_count > 0 ? '<button class="btn small" type="button" data-job-retry="' + j.job_id + '">재시도</button>' : '') +
       '</div></div>';
   }).join('') : '<div class="dim small">발송처리 기록이 없습니다.</div>';
   const ctl = showModal({ title: '발송처리 잡 (최근 20건)', wide: true, bodyHtml: '<div id="jobList">' + rows + '</div><div id="jobDetail"></div>' });
@@ -759,7 +1324,7 @@ async function openDispatchJobs() {
         const res = await api('/wms/dispatch/jobs/' + viewBtn.dataset.jobView);
         const items = res.items || [];
         $('#jobDetail', ctl.modal).innerHTML = '<h3 style="margin:12px 0 6px;font-size:14px">잡 #' + res.job.job_id + ' 항목</h3>' +
-          '<div class="table-wrap"><table class="table"><thead><tr><th>박스</th><th>주문</th><th>송장</th><th>상태</th><th>거절</th><th>메시지</th></tr></thead><tbody>' +
+          '<div class="table-wrap"><table class="table"><thead><tr><th>묶음</th><th>주문</th><th>송장</th><th>상태</th><th>거절</th><th>메시지</th></tr></thead><tbody>' +
           items.map((it) => '<tr><td class="mono">#' + it.shipment_id + '</td><td class="mono">' + esc(it.order_id) + '</td><td class="mono">' + esc(it.tracking_no || '') + '</td><td>' + esc(it.status) + '</td><td>' + esc(it.refusal_code || '') + '</td><td class="small">' + esc(it.message || '') + '</td></tr>').join('') +
           '</tbody></table></div>';
       } catch (err) { toast(err.message, 'err'); }
@@ -767,814 +1332,102 @@ async function openDispatchJobs() {
     const retryBtn = e.target.closest('[data-job-retry]');
     if (retryBtn) {
       retryBtn.disabled = true;
-      try {
-        const res = await api('/wms/dispatch/jobs/' + retryBtn.dataset.jobRetry + '/retry', { method: 'POST' });
-        showDispatchResult(res);
-        await loadOutbound();
-      } catch (err) { toast(err.message, 'err'); retryBtn.disabled = false; }
+      try { const res = await api('/wms/dispatch/jobs/' + retryBtn.dataset.jobRetry + '/retry', { method: 'POST' }); showDispatchResult(res); await loadDone(); }
+      catch (err) { toast(err.message, 'err'); retryBtn.disabled = false; }
     }
   });
 }
 
-async function openLogenExcel() {
-  // 송장 없는 OPEN 박스만 (shipment_id 오름차순)
-  const targets = state.out.ships.filter((s) => s.status === 'OPEN' && !s.tracking_no).sort((a, b) => a.shipment_id - b.shipment_id);
-  if (!targets.length) { toast('로젠 엑셀로 내보낼 송장 대기 박스가 없습니다', 'err'); return; }
-  const rich = targets.map((s) => ({
-    ...s,
-    order_ids: state.out.links.filter((l) => l.shipment_id === s.shipment_id).map((l) => l.order_id)
-  }));
-  const rows = buildLogenRows(rich, state.out.orders, state.out.orderItems, state.items);
-  if (!rows.length) { toast('엑셀에 넣을 주문 품목이 없습니다', 'err'); return; }
-  try {
-    const wb = buildLogenWorkbook(XLSX, rows);
-    XLSX.writeFile(wb, logenFileName());
-  } catch (err) { toast('엑셀 생성 실패: ' + err.message, 'err'); return; }
-  const missing = rows.filter((r) => r.missing_address || r.missing_phone || r.missing_item).length;
-  toast('로젠 일괄등록 엑셀 ' + rows.length + '행을 저장했습니다 (박스 ' + targets.length + '개)' + (missing ? ' · 확인 필요 ' + missing + '행' : ''), missing ? '' : 'ok', 3600);
-}
-
-function openTrackingPaste() {
-  const targets = state.out.ships.filter((s) => s.status === 'OPEN' && !s.tracking_no).sort((a, b) => a.shipment_id - b.shipment_id);
-  if (!targets.length) { toast('송장번호를 넣을 박스가 없습니다', 'err'); return; }
-  const body =
-    '<p class="muted">송장 대기 박스를 순번(#shipment_id 오름차순, 로젠 엑셀 행 순서와 같음)대로 보여 줍니다. 로젠에서 받은 송장번호를 줄 단위로 붙여넣으세요.</p>' +
-    '<div class="table-wrap" style="max-height:180px;overflow:auto;margin:8px 0"><table class="table"><thead><tr><th>#</th><th>박스</th><th>수하인</th><th>주소</th><th>현재 송장</th></tr></thead><tbody>' +
-    targets.map((s, i) => '<tr><td class="mono">' + (i + 1) + '</td><td class="mono">#' + s.shipment_id + '</td><td>' + esc(s.recipient_name || '') + '</td><td class="small">' + esc(s.recipient_address || '') + '</td><td class="mono">' + esc(s.tracking_no || '-') + '</td></tr>').join('') +
-    '</tbody></table></div>' +
-    '<label class="field"><span>송장번호 목록 (줄마다 하나, 또는 탭/쉼표 구분)</span>' +
-    '<textarea id="tpInput" class="input mono" rows="6" placeholder="458412345678&#10;458412345679"></textarea></label>' +
-    '<div id="tpPreview" style="margin-top:8px"></div>';
-  const ctl = showModal({ title: '송장번호 일괄 입력', sub: '대상 박스 ' + targets.length + '개', wide: true, bodyHtml: body,
-    footHtml: '<button class="btn" type="button" id="tpPreviewBtn">미리보기</button><button class="btn primary" type="button" id="tpApplyBtn" disabled>반영</button>' });
-  let matched = null;
-  function preview() {
-    const parsed = parseTrackingPaste($('#tpInput', ctl.body).value);
-    matched = matchTrackingPaste(targets, parsed);
-    const html = [];
-    if (matched.errors.length) {
-      html.push('<div class="error-box"><b>반영할 수 없습니다</b><ul style="margin:6px 0 0;padding-left:16px;list-style:disc">' + matched.errors.map((e) => '<li>' + esc(e) + '</li>').join('') + '</ul></div>');
-    } else {
-      html.push('<div class="warn-box" style="background:var(--ok-soft);color:var(--ok)">검증 통과 — ' + matched.matches.length + '개 박스에 송장을 넣습니다</div>');
-    }
-    html.push('<div class="table-wrap" style="max-height:200px;overflow:auto;margin-top:8px"><table class="table"><thead><tr><th>#</th><th>박스</th><th>수하인</th><th>송장번호</th></tr></thead><tbody>' +
-      matched.matches.map((m, i) => '<tr><td class="mono">' + (i + 1) + '</td><td class="mono">#' + m.shipment_id + '</td><td>' + esc(m.label || '') + '</td><td class="mono">' + esc(m.tracking_no || '(빈칸)') + (m.valid ? '' : ' <span class="badge err">오류</span>') + '</td></tr>').join('') + '</tbody></table></div>');
-    $('#tpPreview', ctl.body).innerHTML = html.join('');
-    $('#tpApplyBtn', ctl.modal).disabled = !matched.ok;
+/* =====================================================================
+   주문서 A4 인쇄 (QR + Code128 + 품목 썸네일)
+   ===================================================================== */
+async function fetchOrderWithItems(orderId) {
+  let order = [...state.pick.orders, ...state.ready.orders, ...state.done.orders].find((o) => o.order_id === orderId);
+  if (!order) {
+    const { data } = await sb.from('fc_orders').select('*').eq('order_id', orderId).maybeSingle();
+    order = data;
   }
-  $('#tpPreviewBtn', ctl.modal).addEventListener('click', preview);
-  $('#tpInput', ctl.body).addEventListener('input', debounce(() => { if ($('#tpInput', ctl.body).value.trim()) preview(); }, 250));
-  $('#tpApplyBtn', ctl.modal).addEventListener('click', async () => {
-    if (!matched || !matched.ok) return;
-    const items = matched.matches.map((m) => ({ shipment_id: m.shipment_id, tracking_no: m.tracking_no }));
-    try {
-      const res = await rpc('fc_issue_tracking', { p_items: items });
-      toast('송장번호 ' + res.count + '개를 반영했습니다', 'ok');
-      ctl.close();
-      await loadOutbound();
-    } catch (err) {
-      toast(err.message, 'err', 4200);
-    }
-  });
+  if (!order) throw new Error('주문서를 찾을 수 없습니다');
+  let items = [...state.pick.items, ...state.ready.items, ...state.done.items].filter((it) => it.order_id === orderId);
+  if (!items.length) {
+    const { data } = await sb.from('fc_order_items').select('*').eq('order_id', orderId).order('order_item_id', { ascending: true });
+    items = data || [];
+  }
+  return { order, items };
 }
 
-/* ---------- 송장번호 개별 입력·수정 (OPEN 박스 1개) ---------- */
-function findShipForTracking(shipmentId) {
-  if (scanCtx && scanCtx.detail && scanCtx.detail.ship && Number(scanCtx.detail.ship.shipment_id) === Number(shipmentId)) return scanCtx.detail.ship;
-  return state.out.ships.find((s) => Number(s.shipment_id) === Number(shipmentId)) || null;
+function qrSvg(text, cell) {
+  try {
+    const q = qrcode(0, 'M'); q.addData(text); q.make();
+    return q.createSvgTag({ cellSize: cell || 5, margin: 4, scalable: true });
+  } catch (e) { return '<div class="mono" style="font-size:14pt">' + esc(text) + '</div>'; }
+}
+function code128Svg(text) {
+  try {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    JsBarcode(svg, text, { format: 'CODE128', displayValue: false, margin: 0, width: 2, height: 70 });
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    return svg.outerHTML;
+  } catch (e) { return ''; }
 }
 
-function trackingBtnHtml(ship, extraCls) {
-  if (!ship || ship.status !== 'OPEN') return '';
-  return '<button class="btn small' + (extraCls ? ' ' + extraCls : '') + '" type="button" data-track-edit="' + ship.shipment_id + '" title="' +
-    (ship.tracking_no ? '이 박스의 송장번호를 바꿉니다' : '이 박스에만 송장번호를 넣습니다') + '">' +
-    (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>';
-}
-
-function scanMetaHtml(ship) {
-  const track = ship.tracking_no ? '송장 ' + esc(ship.tracking_no) : '송장 미입력';
-  const st = ship.status === 'OPEN' ? 'OPEN' : ship.status;
-  return '<span class="scan-meta-text">' + track + ' · ' + esc(st) + '</span>' + trackingBtnHtml(ship, 'scan-meta-track');
-}
-
-function openTrackingModal(shipmentId) {
-  const ship = findShipForTracking(shipmentId);
-  if (!ship) { toast('박스를 찾을 수 없습니다', 'err'); return; }
-  if (ship.status !== 'OPEN') { toast('OPEN 상태의 박스에만 송장을 넣을 수 있습니다', 'err', 3200); return; }
-  const current = ship.tracking_no || '';
-  formModal({
-    title: current ? '송장번호 수정' : '송장번호 입력',
-    sub: '박스 #' + shipmentId + (ship.box_label || ship.recipient_name ? ' · ' + (ship.box_label || ship.recipient_name) : '') + (current ? ' · 현재 송장 ' + current : ' · 송장 미입력'),
-    narrow: true,
-    fields: [{
-      name: 'tracking_no', label: '송장번호 (숫자 8~14자리)', value: current, mono: true, span2: true,
-      placeholder: '예: 458412345678',
-      hint: '로젠에서 받은 송장번호를 그대로 넣습니다. 공백·하이픈은 자동으로 지워집니다.'
-    }],
-    submitText: current ? '송장번호 수정' : '송장번호 입력',
-    onSubmit: async (v) => {
-      const tracking = normalizeTracking(v.tracking_no);
-      if (!/^[0-9]{8,14}$/.test(tracking)) throw new Error('송장번호는 숫자 8~14자리여야 합니다.');
-      if (tracking === current) throw new Error('지금 송장번호와 같습니다.');
-      const dup = state.out.ships.find((s) => Number(s.shipment_id) !== Number(shipmentId) && s.tracking_no === tracking);
-      if (dup) throw new Error('다른 박스 #' + dup.shipment_id + ' 에 이미 쓰인 송장번호입니다.');
-      let res;
-      try {
-        res = await rpc('fc_issue_tracking', { p_items: [{ shipment_id: Number(shipmentId), tracking_no: tracking }] });
-      } catch (err) {
-        const det = err && err.data && Array.isArray(err.data.errors) ? err.data.errors.map((x) => x.message).filter(Boolean).join(' / ') : '';
-        throw new Error(det || (err && err.message) || '송장번호를 반영하지 못했습니다');
-      }
-      if (!res || res.count !== 1) throw new Error('송장번호를 반영하지 못했습니다');
-      toast((current ? '송장번호를 수정했습니다 · ' : '송장번호를 입력했습니다 · ') + tracking, 'ok', 3200);
-      await loadOutbound();
-      if (scanCtx && Number(scanCtx.shipmentId) === Number(shipmentId)) await reloadScanDetail();
-    }
-  });
-}
-
-async function openSplitModal(shipmentId) {
-  const info = boxItems(shipmentId);
-  if (info.links.length < 2) { toast('분리할 주문이 없습니다(박스에 주문 1건)', 'err'); return; }
-  const ship = state.out.ships.find((s) => s.shipment_id === shipmentId);
-  const body = '<p class="muted">새 OPEN 박스로 떼어낼 주문을 고르세요. 박스의 모든 주문은 나눌 수 없습니다(하나 이상 남아야 합니다).</p>' +
-    info.links.map((l) => {
-      const o = state.out.orders.find((x) => x.order_id === l.order_id) || {};
-      const ois = state.out.orderItems.filter((it) => it.order_id === l.order_id && it.item_status !== 'CANCELED');
-      return '<label style="display:flex;gap:8px;align-items:flex-start;padding:8px;border:1px solid var(--line-soft);border-radius:4px;margin-bottom:6px">' +
-        '<input type="checkbox" data-split-order value="' + esc(l.order_id) + '" style="margin-top:3px" />' +
-        '<span><b class="mono">' + esc(l.order_id) + '</b> <span class="badge">' + esc(l.link_type) + '</span>' +
-        '<div class="dim small">' + esc(o.receiver_name || '') + ' · ' + ois.map((it) => esc(itemName(it.sku)) + ' × ' + Math.max(0, it.ordered_qty - it.canceled_qty - it.shipped_qty)).join(', ') + '</div></span></label>';
-    }).join('');
-  const ctl = showModal({ title: '새 박스로 분리', sub: '박스 #' + shipmentId + ' · ' + (ship.tracking_no ? '송장 ' + ship.tracking_no : '송장 대기'), bodyHtml: body,
-    footHtml: '<button class="btn primary" type="button" id="splitGo">분리</button>' });
-  $('#splitGo', ctl.modal).addEventListener('click', async () => {
-    const ids = $$('[data-split-order]:checked', ctl.body).map((c) => c.value);
-    if (!ids.length) { toast('분리할 주문을 고르세요', 'err'); return; }
-    try {
-      const res = await rpc('fc_split_box', { p_shipment_id: shipmentId, p_order_ids: ids });
-      toast('새 박스 #' + res.new_shipment_id + ' 로 주문 ' + ids.length + '건을 분리했습니다', 'ok');
-      ctl.close();
-      await loadOutbound();
-    } catch (err) { toast(err.message, 'err', 4000); }
-  });
-}
-
-/* ---------- 박스 스캔 화면 ---------- */
-async function loadBoxDetail(shipmentId) {
-  const { data: ship, error } = await sb.from('fc_shipments').select('*').eq('shipment_id', shipmentId).single();
-  if (error) throw new Error(error.message);
-  const { data: links } = await sb.from('fc_shipment_orders').select('*').eq('shipment_id', shipmentId).is('removed_at', null).order('linked_at', { ascending: true });
-  const orderIds = (links || []).map((l) => l.order_id);
-  const orders = orderIds.length ? await fetchIn('fc_orders', '*', 'order_id', orderIds, { limit: 100 }) : [];
-  const orderItems = orderIds.length ? await fetchIn('fc_order_items', '*', 'order_id', orderIds, { limit: 500 }) : [];
-  const { data: serials } = await sb.from('fc_shipment_serials').select('*').eq('shipment_id', shipmentId).is('released_at', null).order('scanned_at', { ascending: true });
-  const shipOrderMap = new Map(orders.map((o) => [o.order_id, o]));
-  return { ship, links: links || [], orders, shipOrderMap, orderItems, serials: serials || [] };
-}
-
-let scanCtx = null; // { shipmentId, detail, modal, alert, jitSerials }
-
-async function openScan(shipmentId) {
-  let detail;
-  try { detail = await loadBoxDetail(shipmentId); } catch (err) { toast(err.message, 'err'); return; }
-  const ship = detail.ship;
-  const ctl = showModal({ title: (ship.box_label || ship.recipient_name || '박스') + ' · 박스 #' + shipmentId, wide: true, cls: 'scan-modal',
-    subHtml: scanMetaHtml(ship),
-    bodyHtml: '<div id="scanBody"></div>', onClose: () => { scanCtx = null; } });
-  ctl.modal.addEventListener('click', (e) => {
-    const tb = e.target.closest('[data-track-edit]');
-    if (tb) { e.preventDefault(); openTrackingModal(Number(tb.dataset.trackEdit)); }
-  });
-  scanCtx = { shipmentId, detail, modal: ctl, alert: null, jitSerials: [] };
-  renderScanModal();
-}
-
-function renderScanModal() {
-  if (!scanCtx) return;
-  const { shipmentId, detail, alert } = scanCtx;
-  const ship = detail.ship;
-  const isOpen = ship.status === 'OPEN';
-  const subEl = $('.modal-sub', scanCtx.modal.modal);
-  if (subEl) subEl.innerHTML = scanMetaHtml(ship);
-  const body = $('#scanBody', scanCtx.modal.modal);
-  // 품목 줄
-  const lines = [];
-  detail.orderItems.forEach((it) => {
-    const needed = Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0));
-    const serials = detail.serials.filter((ss) => ss.order_item_id === it.order_item_id);
-    if (it.item_status === 'CANCELED' && serials.length === 0 && (it.boxed_qty || 0) === 0) return;
-    const boxed = serials.length;
-    const done = needed > 0 && boxed >= needed;
-    const hasUnpick = serials.some((ss) => ss.unpick_requested);
-    const st = state.stockMap.get(it.sku) || {};
-    const canJit = isOpen && it.sku && needed > boxed && it.item_status !== 'CANCELED' && (st.unlabeled_qty || 0) > 0;
-    const order = detail.shipOrderMap.get(it.order_id) || {};
-    const link = detail.links.find((l) => l.order_id === it.order_id);
-    const cls = hasUnpick ? 'unpick' : done ? 'done' : '';
-    lines.push('<div class="scan-item ' + cls + '" data-line="' + esc(it.order_item_id) + '">' +
-      '<div class="scan-item-head"><div>' +
-        '<div class="scan-item-name">' + esc(itemName(it.sku) || it.product_name || it.sku) + '</div>' +
-        '<div class="scan-item-meta">SKU <span class="mono">' + esc(it.sku || '(미매핑)') + '</span> · 주문 <span class="mono">' + esc(it.order_id) + '</span>' +
-        (link ? ' <span class="badge' + (link.link_type === 'PRIMARY' ? '' : ' blue') + '">' + (link.link_type === 'PRIMARY' ? '대표' : link.link_type === 'MERGED_ADDITION' ? '합포장' : '분리') + '</span>' : '') +
-        (it.item_status === 'CANCELED' ? ' <span class="badge err">취소됨</span>' : '') + '</div>' +
-      '</div><div class="scan-item-count">' + boxed + ' / ' + needed + '</div></div>' +
-      '<div class="serial-chips">' + serials.map((ss) =>
-        '<span class="serial-chip' + (ss.unpick_requested ? ' unpick' : '') + '">' + esc(ss.serial_no) +
-        (ss.unpick_requested
-          ? ' <button type="button" data-unpick="' + esc(ss.serial_no) + '" title="박스에서 꺼낸 뒤 누르세요">실물 회수 확인</button>'
-          : (isOpen ? ' <button type="button" data-unscan="' + esc(ss.serial_no) + '" title="스캔 취소">✕</button>' : '')) +
-        '</span>').join('') + '</div>' +
-      (hasUnpick ? '<div class="dim small" style="color:var(--err);margin-top:4px">주문이 취소·변경되어 박스에서 빼야 합니다. 실물을 꺼낸 뒤 [실물 회수 확인]을 누르세요.</div>' : '') +
-      (canJit ? '<div style="margin-top:6px"><button class="btn small" type="button" data-jit="' + esc(it.order_item_id) + '" data-jit-qty="' + (needed - boxed) + '">출고분 즉석 발행 (' + (needed - boxed) + '개 · 미부착 재고 ' + (st.unlabeled_qty || 0) + ')</button></div>' : '') +
-    '</div>');
-  });
-  if (!lines.length) lines.push('<div class="dim">이 박스에 연결된 활성 주문 품목이 없습니다.</div>');
-  const totalNeeded = detail.orderItems.reduce((a, it) => a + (it.item_status === 'CANCELED' ? 0 : Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0))), 0);
-  const totalBoxed = detail.serials.length;
-  const unpickCount = detail.serials.filter((s) => s.unpick_requested).length;
-  const allBoxed = totalNeeded > 0 && totalBoxed >= totalNeeded && unpickCount === 0;
-
-  body.innerHTML =
-    (isOpen ? '<input id="scanInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="고유번호 바코드를 스캔하세요 (FC…)" aria-label="고유번호 스캔" />' : '') +
-    '<div id="scanAlert">' + (alert ? '<div class="scan-alert ' + alert.kind + '">' + esc(alert.text) + (alert.extraHtml || '') + '</div>' : '') + '</div>' +
-    '<div class="scan-grid">' +
-      '<div><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>품목 · 스캔한 고유번호</b><span class="mono dim small">' + totalBoxed + ' / ' + totalNeeded + '</span></div>' + lines.join('') + '</div>' +
-      '<div>' +
-        '<div class="scan-side-box"><div class="kv">' +
-          '<div><span>수하인</span><b>' + esc(ship.recipient_name || '') + '</b></div>' +
-          '<div><span>전화</span><b>' + esc(ship.recipient_phone || '') + '</b></div>' +
-          '<div><span>주소</span><b>' + esc(ship.recipient_address || '') + '</b></div>' +
-          '<div><span>송장</span><b class="mono">' + esc(ship.tracking_no || '미입력') + '</b></div>' +
-          '<div><span>메모</span><b>' + esc(ship.shipping_memo || '-') + '</b></div>' +
-          '<div><span>주문</span><b class="mono">' + detail.links.map((l) => esc(l.order_id)).join(', ') + '</b></div>' +
-        '</div></div>' +
-        '<div class="scan-side-box"><div class="kv">' +
-          '<div><span>진행률</span><b>' + totalBoxed + ' / ' + totalNeeded + '</b></div>' +
-          '<div><span>남은 수량</span><b>' + Math.max(0, totalNeeded - totalBoxed) + '</b></div>' +
-          '<div><span>회수 대기</span><b style="color:' + (unpickCount ? 'var(--err)' : 'inherit') + '">' + unpickCount + '</b></div>' +
-        '</div></div>' +
-        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-          (isOpen ? '<button class="btn primary" type="button" id="scanPackBtn"' + (allBoxed && ship.tracking_no ? '' : ' disabled') + ' title="' + (ship.tracking_no ? '' : '송장번호를 먼저 입력하세요') + '">출고 완료</button>' : '') +
-          (isOpen ? '<button class="btn" type="button" id="scanTrackBtn" data-track-edit="' + shipmentId + '">' + (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>' : '') +
-          (isOpen && detail.links.length >= 2 ? '<button class="btn" type="button" id="scanSplitBtn">새 박스로 분리</button>' : '') +
-          ((ship.status === 'PACKED' || ship.status === 'DISPATCH_PENDING') ? '<button class="btn" type="button" id="scanUnpackBtn">박스 열기(되돌리기)</button>' : '') +
-          ((ship.status === 'PACKED' || ship.status === 'DISPATCH_PENDING') ? '<button class="btn primary" type="button" id="scanDispatchBtn">카페24 발송처리</button>' : '') +
-          (isOpen ? '<button class="btn ghost" type="button" id="scanCloseBtn">닫기</button>' : '') +
-        '</div>' +
+function buildPrintSheetHtml(order, items) {
+  const active = items.filter((it) => it.item_status !== 'CANCELED' && (it.ordered_qty || 0) > (it.canceled_qty || 0));
+  const rows = active.map((it, idx) => {
+    const qty = Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0));
+    const img = itemImage(it.sku) || '';
+    return '<tr>' +
+      '<td>' + (idx + 1) + '</td>' +
+      '<td>' + (img ? '<img class="pi-thumb" src="' + esc(img) + '" alt="" />' : '<div class="pi-thumb-empty"></div>') + '</td>' +
+      '<td>' + esc(itemName(it.sku) || it.product_name || it.sku) +
+        (it.option_name || itemOption(it.sku) ? '<div class="pi-opt">' + esc(it.option_name || itemOption(it.sku)) + '</div>' : '') +
+        '<div class="pi-opt">' + esc(it.sku || '') + (it.cafe24_variant_code ? ' · ' + esc(it.cafe24_variant_code) : '') + '</div></td>' +
+      '<td class="pi-qty">' + fmtNum(qty) + '</td></tr>';
+  }).join('');
+  return '<div class="print-sheet">' +
+    '<div class="print-top">' +
+      '<div class="print-qr">' + qrSvg(order.order_id, 5) + '<div class="print-code128">' + code128Svg(order.order_id) + '</div></div>' +
+      '<div class="print-oid">' +
+        '<div class="p-label">주 문 서 · FIXCON</div>' +
+        '<div class="p-code">' + esc(order.order_id) + '</div>' +
+        '<div class="p-time">주문 ' + esc(kstDateTimeFull(order.ordered_at)) + '</div>' +
+        '<div class="p-time" style="font-size:10pt">' + esc(CARRIER_KO[order.carrier_kind] || order.carrier_name || '') + ' · ' + (order.print_count ? (order.print_count + 1) + '번째 출력' : '최초 출력') + '</div>' +
       '</div>' +
-    '</div>';
-
-  const input = $('#scanInput', body);
-  if (input) {
-    input.focus();
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); handleScanInput(); }
-    });
-    input.addEventListener('change', () => { if (input.value.trim().length >= 11) handleScanInput(); });
-  }
-  const scanBodyClick = (e) => {
-    const unscanBtn = e.target.closest('[data-unscan]');
-    const unpickBtn = e.target.closest('[data-unpick]');
-    const jitBtn = e.target.closest('[data-jit]');
-    const jitLabelBtn = e.target.closest('[data-jit-label]');
-    if (unscanBtn) doUnscan(unscanBtn.dataset.unscan);
-    else if (unpickBtn) doUnpick(unpickBtn.dataset.unpick);
-    else if (jitBtn) doJit(jitBtn.dataset.jit, Number(jitBtn.dataset.jitQty || 1));
-    else if (jitLabelBtn) printJitLabels();
-  };
-  const scanGridEl = body.querySelector('.scan-grid');
-  if (scanGridEl) scanGridEl.addEventListener('click', scanBodyClick);
-  const scanAlertEl = body.querySelector('#scanAlert');
-  if (scanAlertEl) scanAlertEl.addEventListener('click', scanBodyClick);
-  const packBtn = $('#scanPackBtn', body);
-  if (packBtn) packBtn.addEventListener('click', doScanPack);
-  const unpackBtn = $('#scanUnpackBtn', body);
-  if (unpackBtn) unpackBtn.addEventListener('click', async () => { await actUnpack(shipmentId); scanCtx.modal.close(); });
-  const splitBtn = $('#scanSplitBtn', body);
-  if (splitBtn) splitBtn.addEventListener('click', () => { scanCtx.modal.close(); openSplitModal(shipmentId); });
-  const dispatchBtn = $('#scanDispatchBtn', body);
-  if (dispatchBtn) dispatchBtn.addEventListener('click', async () => { scanCtx.modal.close(); await actDispatchShipment(shipmentId); });
-  const closeBtn = $('#scanCloseBtn', body);
-  if (closeBtn) closeBtn.addEventListener('click', () => scanCtx.modal.close());
+    '</div>' +
+    '<div class="print-info">' +
+      '<div class="pi-row"><span class="pi-key">수령인</span><span class="pi-val"><b>' + esc(order.receiver_name || '') + '</b></span></div>' +
+      '<div class="pi-row"><span class="pi-key">연락처</span><span class="pi-val">' + esc(order.receiver_phone || '') + '</span></div>' +
+      '<div class="pi-row full"><span class="pi-key">주소</span><span class="pi-val">' + esc((order.receiver_zip ? '[' + order.receiver_zip + '] ' : '') + (order.receiver_address || '')) + '</span></div>' +
+      '<div class="pi-row"><span class="pi-key">배송방식</span><span class="pi-val">' + esc(CARRIER_KO[order.carrier_kind] || order.carrier_name || '') + '</span></div>' +
+      '<div class="pi-row"><span class="pi-key">품목 수</span><span class="pi-val">' + active.length + '종 / ' + fmtNum(active.reduce((a, it) => a + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)), 0)) + '개</span></div>' +
+    '</div>' +
+    '<div class="print-memo">배송메모: ' + esc(order.shipping_memo || '없음') + '</div>' +
+    '<table class="print-items"><thead><tr><th style="width:8mm">NO</th><th style="width:20mm">사진</th><th>품목 · 옵션</th><th style="width:18mm;text-align:right">수량</th></tr></thead>' +
+      '<tbody>' + (rows || '<tr><td colspan="4">품목이 없습니다</td></tr>') + '</tbody></table>' +
+    '<div class="print-foot"><span>픽스콘 출고센터</span><span>인쇄 ' + esc(kstDateTimeFull(new Date().toISOString())) + '</span></div>' +
+  '</div>';
 }
 
-function scanFeedback(alert) {
-  if (!scanCtx) return;
-  scanCtx.alert = alert;
-  renderScanModal();
-}
-
-async function reloadScanDetail() {
-  if (!scanCtx) return;
-  scanCtx.detail = await loadBoxDetail(scanCtx.shipmentId);
-  renderScanModal();
-}
-
-async function handleScanInput() {
-  const input = $('#scanInput', scanCtx.modal.modal);
-  if (!input) return;
-  const raw = input.value.trim();
-  if (!raw) return;
-  input.value = '';
-  const dec = decodeSerialScan(raw);
-  if (!dec.valid) {
-    playErr();
-    flash('err', '잘못된 바코드', '<span class="mono">' + esc(dec.serial || raw) + '</span><br>고유번호 체크섬이 맞지 않습니다');
-    scanFeedback({ kind: 'err', text: '바코드를 잘못 읽었습니다. 고유번호를 확인하세요: ' + (dec.serial || raw) });
-    return;
-  }
+async function printOrderSheet(orderId) {
   try {
-    const res = await rpc('fc_scan_serial_to_box', { p_shipment_id: scanCtx.shipmentId, p_serial_no: dec.serial });
-    playOk();
-    flash('ok', res.display_name || '통과', '<span class="mono">' + esc(res.serial_no) + '</span> · ' + res.boxed_qty + '/' + res.needed + (res.all_boxed ? ' · 전부 스캔 완료!' : ''));
-    await reloadScanDetail();
-    scanCtx.alert = { kind: 'ok', text: '통과 · ' + res.serial_no + ' · ' + (res.display_name || res.sku) + ' (' + res.boxed_qty + '/' + res.needed + ')' };
-    renderScanModal();
-  } catch (err) {
-    playErr();
-    flash('err', '거절', esc(err.message || '스캔 실패'));
-    const extra = err.code === 'already_shipped' ? '<br><button class="btn small" type="button" data-goto-returns="' + esc(dec.serial) + '">고유번호·반품에서 이력 보기</button>' : '';
-    scanFeedback({ kind: 'err', text: err.message || '스캔할 수 없습니다', extraHtml: extra });
-    const gotoBtn = $('[data-goto-returns]', scanCtx.modal.modal);
-    if (gotoBtn) gotoBtn.addEventListener('click', () => { const s = gotoBtn.dataset.gotoReturns; scanCtx.modal.close(); switchView('returns').then(() => lookupSerial(s)); });
-  }
-}
-
-async function doUnscan(serialNo) {
-  try {
-    const res = await rpc('fc_unscan_serial', { p_shipment_id: scanCtx.shipmentId, p_serial_no: serialNo });
-    playOk();
-    await reloadScanDetail();
-    scanCtx.alert = { kind: 'info', text: '스캔 취소 · ' + res.serial_no + ' → 창고재고(IN_STOCK)로 되돌렸습니다' };
-    renderScanModal();
-  } catch (err) { playErr(); scanFeedback({ kind: 'err', text: err.message }); }
-}
-
-async function doUnpick(serialNo) {
-  try {
-    const res = await rpc('fc_unpick_confirm', { p_shipment_id: scanCtx.shipmentId, p_serial_no: serialNo });
-    playOk();
-    await reloadScanDetail();
-    scanCtx.alert = { kind: 'info', text: '실물 회수 확인 · ' + res.serial_no + ' → 창고재고(IN_STOCK)로 복귀했습니다' };
-    renderScanModal();
-  } catch (err) { playErr(); scanFeedback({ kind: 'err', text: err.message }); }
-}
-
-async function doJit(orderItemId, qty) {
-  try {
-    const res = await rpc('fc_jit_issue', { p_shipment_id: scanCtx.shipmentId, p_order_item_id: orderItemId, p_qty: Math.max(1, qty) });
-    playOk();
-    scanCtx.jitSerials = res.serials || [];
-    await reloadScanDetail();
-    scanCtx.alert = { kind: 'ok', text: '출고분 즉석 발급 ' + res.qty + '개 · ' + scanCtx.jitSerials.join(', ') + ' — 라벨을 인쇄해 붙이세요',
-      extraHtml: ' <button class="btn small" type="button" data-jit-label>JIT 라벨 인쇄 (열전사 40×20)</button>' };
-    renderScanModal();
-  } catch (err) { playErr(); scanFeedback({ kind: 'err', text: err.message }); }
-}
-
-async function printJitLabels() {
-  const serials = scanCtx && scanCtx.jitSerials ? scanCtx.jitSerials : [];
-  if (!serials.length) { toast('인쇄할 즉석 발급 고유번호가 없습니다', 'err'); return; }
-  const detail = scanCtx.detail;
-  const sku = (detail.orderItems.find((it) => serials.length && it.sku) || {}).sku || '';
-  const rows = serials.map((s) => ({ serial_no: s, sku, name: itemName(sku) }));
-  try {
-    await printSerialsFlow(rows, { preset: 'THERMAL_40x20', format: 'code128', kind: 'JIT', title: '출고분 즉석 발급 라벨', boundary: false, lockBoundary: true, autoAttach: true });
-  } catch (err) { toast(err.message, 'err'); }
-}
-
-async function doScanPack() {
-  if (!scanCtx) return;
-  const shipmentId = scanCtx.shipmentId;
-  const ok = await actPack(shipmentId);
-  if (!ok) return;
-  playOk();
-  flash('ok', '출고 완료', '박스 #' + shipmentId);
-  scanCtx.modal.close();
-  if (device.autoNext) {
-    const next = state.out.ships.filter((s) => s.status === 'OPEN' && s.shipment_id !== shipmentId).sort((a, b) => a.shipment_id - b.shipment_id)[0];
-    if (next) { await openScan(next.shipment_id); return; }
-  }
-  toast('출고 완료(PACKED). 막판에 [일괄 카페24 발송처리]를 누르세요', 'ok', 3200);
+    const { order, items } = await fetchOrderWithItems(orderId);
+    $('#printRoot').innerHTML = buildPrintSheetHtml(order, items);
+    // 인쇄 기록(printed_at 첫 인쇄, last_printed_at/print_count 갱신)
+    try {
+      const res = await rpc('fc_mark_order_printed', { p_order_id: orderId });
+      const target = [...state.pick.orders, ...state.ready.orders, ...state.done.orders].find((o) => o.order_id === orderId);
+      if (target) { target.printed_at = res.printed_at; target.last_printed_at = res.last_printed_at; target.print_count = res.print_count; }
+    } catch (e) { console.warn('print mark failed', e); }
+    await new Promise((r) => setTimeout(r, 80)); // QR·이미지 렌더 대기
+    window.print();
+    if (state.view === 'pick') { loadPick().catch(() => {}); }
+    if (state.pick.ctx && state.pick.ctx.orderId === orderId) { reloadPickCtx().then(renderPickModal).catch(() => {}); }
+    toast('주문서 인쇄 창을 열었습니다 · ' + orderId, 'ok', 2200);
+  } catch (err) { toast(err.message || '주문서를 인쇄할 수 없습니다', 'err', 3600); }
 }
 
 /* =====================================================================
-   라벨 인쇄 · 초기 벌크 전환
-   ===================================================================== */
-async function printSerialsFlow(serials, opts) {
-  const o = opts || {};
-  if (!serials || !serials.length) { toast('인쇄할 고유번호가 없습니다', 'err'); return; }
-  const preset = o.preset || $('#lblPreset').value || 'ILABEL880';
-  const startCell = Math.max(1, Number(o.startCell || $('#lblStart').value || 1));
-  const kind = o.kind || 'RECEIVE';
-  const batch = await rpc('fc_label_batch_create', {
-    p_serials: serials.map((s) => s.serial_no), p_preset: preset, p_start_cell: startCell, p_kind: kind, p_note: o.note || ''
-  });
-  openPrinterForBatch(batch.batch_id, serials, { ...o, preset, startSlot: startCell, kind });
-}
-
-function openPrinterForBatch(batchId, rows, o) {
-  printer.open(rows, {
-    preset: o.preset, format: o.format, startSlot: o.startSlot || 1,
-    title: o.title || ('고유번호 라벨 · 배치 #' + batchId),
-    confirmText: '인쇄 완료 확인',
-    lockBoundary: !!o.lockBoundary, boundary: o.lockBoundary ? false : undefined,
-    onConfirm: async () => {
-      await rpc('fc_label_batch_confirm', { p_batch_id: batchId });
-      let attached = false;
-      if (o.autoAttach && can('can_inbound')) {
-        try { await rpc('fc_label_batch_attach', { p_batch_id: batchId }); attached = true; } catch (e) {}
-      }
-      toast(attached ? '인쇄·부착 완료로 기록했습니다' : '인쇄 완료로 기록했습니다. 붙인 뒤 [최근 라벨 배치]에서 [부착 완료]를 누르세요', 'ok', 3600);
-      if (state.loaded.labels) { await Promise.all([loadUnprinted(), loadBatches()]).catch(() => {}); }
-      if (o.onDone) { try { o.onDone(); } catch (e) {} }
-    }
-  });
-}
-
-/* ---------- 라벨 도면 미리보기·칸 선택 (입고·배치 생성 전에도 도면을 바로 본다) ---------- */
-function labelPreviewRows() {
-  return [
-    { serial_no: makeSerial('00000097'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
-    { serial_no: makeSerial('00000098'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
-    { serial_no: makeSerial('00000099'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
-    { serial_no: makeSerial('00000100'), sku: 'FCV-EX-002', name: '예시 품목 · 배터리' },
-    { serial_no: makeSerial('00000101'), sku: 'FCV-EX-002', name: '예시 품목 · 배터리' }
-  ];
-}
-
-function applyPreviewLabelSettings(info) {
-  if (!info) return;
-  const lp = $('#lblPreset');
-  if (lp && info.preset) lp.value = info.preset;
-  const ls = $('#lblStart');
-  if (ls && info.startSlot != null) ls.value = String(info.startSlot);
-  const lf = $('#lblFormat');
-  if (lf && info.format) lf.value = info.format;
-}
-
-function openLabelPreview(opts) {
-  const o = opts || {};
-  const preset = o.preset || ($('#lblPreset') && $('#lblPreset').value) || 'ILABEL880';
-  const startSlot = Number(o.startSlot || ($('#lblStart') && $('#lblStart').value) || 1);
-  const format = o.format || ($('#lblFormat') && $('#lblFormat').value) || 'qr';
-  return printer.open(labelPreviewRows(), {
-    preset, startSlot, format,
-    title: '라벨 도면 미리보기 · 칸 선택',
-    preview: true,
-    onChange: (info) => applyPreviewLabelSettings(info),
-    onClose: (info) => applyPreviewLabelSettings(info)
-  });
-}
-
-async function loadLabels() {
-  ensureLabelBatchHandlers();
-  state.loaded.labels = true;
-  await refreshCoreStock();
-  await Promise.all([loadUnprinted(), loadBatches(), loadAuditPending()]);
-  renderConvProgress();
-  renderConvTable();
-}
-
-async function loadUnprinted() {
-  const serials = await fetchAll('fc_serials', 'serial_no,sku,status,received_at,label_printed_at', {
-    filter: (q) => q.is('label_printed_at', null).in('status', ['IN_STOCK', 'RESERVED']),
-    order: 'serial_no', maxRows: 2000, pageSize: 1000
-  });
-  const map = new Map();
-  serials.forEach((s) => {
-    if (!map.has(s.sku)) map.set(s.sku, { sku: s.sku, name: itemName(s.sku), serials: [] });
-    map.get(s.sku).serials.push(s.serial_no);
-  });
-  state.labels.unprinted = Array.from(map.values()).sort((a, b) => a.sku.localeCompare(b.sku));
-  state.labels.unprinted.forEach((g) => { if (state.labels.qty[g.sku] == null) state.labels.qty[g.sku] = 1; });
-  renderUnprinted();
-}
-
-function renderUnprinted() {
-  const wrap = $('#unprintedList');
-  if (!wrap) return;
-  const q = (state.labels.printSearch || '').trim().toLowerCase();
-  const groups = state.labels.unprinted.filter((g) => !q || (g.sku + ' ' + g.name).toLowerCase().includes(q));
-  const total = groups.reduce((a, g) => a + g.serials.length, 0);
-  const info = $('#unprintedInfo');
-  if (info) info.textContent = '품목 ' + groups.length + '개 · 미출력 고유번호 ' + total + '개';
-  if (!groups.length) { wrap.innerHTML = '<div class="dim small">미출력 고유번호가 없습니다.</div>'; return; }
-  wrap.innerHTML = groups.slice(0, 400).map((g) => {
-    const qty = Math.min(g.serials.length, Math.max(0, Number(state.labels.qty[g.sku] || 0)));
-    return '<div class="lbl-group-row" data-unp-sku="' + esc(g.sku) + '">' +
-      '<div class="lg-main"><div class="lg-sku">' + esc(g.sku) + ' · 미출력 ' + g.serials.length + '개</div><div class="lg-name">' + esc(g.name) + '</div></div>' +
-      '<div class="lg-side"><input class="input mono" type="number" min="0" max="' + g.serials.length + '" value="' + qty + '" data-unp-qty="' + esc(g.sku) + '" aria-label="출력 매수" />' +
-      '<button class="btn small ghost" type="button" data-unp-max="' + esc(g.sku) + '">최대</button></div>' +
-    '</div>';
-  }).join('');
-}
-
-function ensureLabelBatchHandlers() {
-  if (ensureLabelBatchHandlers.done) return;
-  ensureLabelBatchHandlers.done = true;
-  const list = $('#batchList');
-  if (list) {
-    list.addEventListener('click', async (e) => {
-      const confirmBtn = e.target.closest('[data-batch-confirm]');
-      const attachBtn = e.target.closest('[data-batch-attach]');
-      const reopenBtn = e.target.closest('[data-batch-reopen]');
-      const reprintBtn = e.target.closest('[data-batch-reprint]');
-      try {
-        if (confirmBtn) {
-          confirmBtn.disabled = true;
-          await rpc('fc_label_batch_confirm', { p_batch_id: Number(confirmBtn.dataset.batchConfirm) });
-          toast('인쇄 완료로 기록했습니다', 'ok');
-          await Promise.all([loadBatches(), loadAuditPending()]);
-        } else if (attachBtn) {
-          attachBtn.disabled = true;
-          const res = await rpc('fc_label_batch_attach', { p_batch_id: Number(attachBtn.dataset.batchAttach) });
-          toast('부착 완료 — 전환완료 품목 ' + ((res.converted_skus || []).length) + '개', 'ok');
-          await refreshCoreStock();
-          await Promise.all([loadBatches(), loadAuditPending()]);
-          renderConvProgress(); renderConvTable();
-        } else if (reopenBtn) {
-          const batchId = Number(reopenBtn.dataset.batchReopen);
-          const rows = await batchRowsFor(batchId);
-          printer.open(rows, {
-            preset: reopenBtn.dataset.preset || 'ILABEL880', title: '라벨 배치 #' + batchId, confirmText: '인쇄 완료 확인',
-            onConfirm: async () => {
-              await rpc('fc_label_batch_confirm', { p_batch_id: batchId });
-              toast('인쇄 완료로 기록했습니다', 'ok');
-              await Promise.all([loadBatches(), loadUnprinted()]);
-            }
-          });
-        } else if (reprintBtn) {
-          const batchId = Number(reprintBtn.dataset.batchReprint);
-          const rows = await batchRowsFor(batchId);
-          await printSerialsFlow(rows, { preset: reprintBtn.dataset.preset || $('#lblPreset').value, kind: 'REPRINT', title: '재출력 (원 배치 #' + batchId + ')' });
-        }
-      } catch (err) { toast(err.message, 'err', 3800); if (confirmBtn) confirmBtn.disabled = false; if (attachBtn) attachBtn.disabled = false; }
-    });
-  }
-}
-
-async function batchRowsFor(batchId) {
-  const { data } = await sb.from('fc_label_batch_serials').select('serial_no,sku,cell_no').eq('batch_id', batchId).order('cell_no', { ascending: true });
-  return (data || []).map((r) => ({ serial_no: r.serial_no, sku: r.sku || '', name: itemName(r.sku) }));
-}
-
-async function loadBatches() {
-  const { data: batches } = await sb.from('fc_label_batches').select('*').order('batch_id', { ascending: false }).limit(12);
-  const list = batches || [];
-  state.labels.batches = list;
-  const ids = list.map((b) => b.batch_id);
-  let rows = [];
-  if (ids.length) {
-    const res = await sb.from('fc_label_batch_serials').select('batch_id,serial_no,sku,cell_no').in('batch_id', ids).limit(1000);
-    rows = res.data || [];
-  }
-  state.labels.batchRows = {};
-  rows.forEach((r) => { (state.labels.batchRows[r.batch_id] = state.labels.batchRows[r.batch_id] || []).push(r); });
-  renderBatches();
-}
-
-const BATCH_KIND_KO = { RECEIVE: '입고', INITIAL_BULK: '초기 벌크', JIT: '즉석 발급', REPRINT: '재출력' };
-const BATCH_STATUS_KO = { CREATED: '인쇄 전', PRINTED: '인쇄 완료', ATTACHED: '부착 완료', CANCELED: '취소' };
-
-function renderBatches() {
-  const wrap = $('#batchList');
-  if (!wrap) return;
-  const list = state.labels.batches;
-  if (!list.length) { wrap.innerHTML = '<div class="dim small">라벨 배치 기록이 없습니다.</div>'; return; }
-  wrap.innerHTML = list.map((b) => {
-    const cls = b.status === 'ATTACHED' ? 'ok' : b.status === 'PRINTED' ? 'blue' : b.status === 'CREATED' ? 'warn' : 'gray';
-    const actions = [];
-    if (b.status === 'CREATED') actions.push('<button class="btn small primary" type="button" data-batch-reopen="' + b.batch_id + '" data-preset="' + esc(b.preset) + '">열어서 인쇄</button>');
-    if (b.status === 'CREATED') actions.push('<button class="btn small" type="button" data-batch-confirm="' + b.batch_id + '">인쇄 완료 확인</button>');
-    if (b.status === 'PRINTED') actions.push('<button class="btn small primary" type="button" data-batch-attach="' + b.batch_id + '">부착 완료</button>');
-    if (b.status === 'PRINTED' || b.status === 'ATTACHED') actions.push('<button class="btn small ghost" type="button" data-batch-reprint="' + b.batch_id + '" data-preset="' + esc(b.preset) + '">재출력</button>');
-    return '<div class="batch-row"><div class="b-main"><b>#' + b.batch_id + '</b> ' + esc(BATCH_KIND_KO[b.kind] || b.kind) + ' · ' + esc(b.preset) + ' · ' + (b.cell_count || 0) + '매 ' +
-      '<span class="badge ' + cls + '">' + esc(BATCH_STATUS_KO[b.status] || b.status) + '</span>' +
-      '<div class="dim small">' + esc(kstDateTime(b.created_at)) + (b.created_by ? ' · ' + esc(b.created_by) : '') + '</div></div>' +
-      '<div class="b-actions">' + actions.join('') + '</div></div>';
-  }).join('');
-}
-
-function renderConvProgress() {
-  const wrap = $('#convProgress');
-  if (!wrap) return;
-  const sv = state.stockView;
-  const counts = { UNLABELED: 0, AUDITED: 0, LABELING: 0, CONVERTED: 0 };
-  let unlabeled = 0, locked = 0, inStock = 0;
-  sv.forEach((s) => {
-    counts[s.migration_status] = (counts[s.migration_status] || 0) + 1;
-    unlabeled += s.unlabeled_qty || 0;
-    inStock += s.in_stock_qty || 0;
-    if (s.push_locked) locked += 1;
-  });
-  const cell = (label, val, cls) => '<div class="stat ' + (cls || '') + '"><b>' + val + '</b><span>' + label + '</span></div>';
-  wrap.innerHTML =
-    cell('전체 품목', fmtNum(sv.length)) +
-    cell('미착수 UNLABELED', fmtNum(counts.UNLABELED || 0), counts.UNLABELED ? 'warn' : '') +
-    cell('실사완료 AUDITED', fmtNum(counts.AUDITED || 0)) +
-    cell('부착중 LABELING', fmtNum(counts.LABELING || 0)) +
-    cell('전환완료 CONVERTED', fmtNum(counts.CONVERTED || 0), 'ok') +
-    cell('미부착 잔여 수량', fmtNum(unlabeled), unlabeled ? 'warn' : 'ok') +
-    cell('창고재고 시리얼', fmtNum(inStock)) +
-    cell('push 잠금 품목', fmtNum(locked));
-  const info = $('#convInfo');
-  if (info) info.textContent = '품목 실사 → 라벨 발행 → 부착 완료 순서로 전환합니다 (미부착 0 + 부착 안 된 시리얼 0 이면 CONVERTED)';
-}
-
-function convRows() {
-  const f = state.labels.convFilter;
-  const q = (state.labels.convSearch || '').trim().toLowerCase();
-  let rows = state.stockView.filter((s) => {
-    if (f === 'todo') return s.migration_status !== 'CONVERTED' && ((s.unlabeled_qty || 0) > 0 || ['UNLABELED', 'AUDITED', 'LABELING'].includes(s.migration_status));
-    if (f === 'unlabeled') return (s.unlabeled_qty || 0) > 0;
-    return true;
-  });
-  if (q) rows = rows.filter((s) => (s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '')).toLowerCase().includes(q));
-  return rows;
-}
-
-const MIG_KO = { UNLABELED: '미착수', AUDITED: '실사완료', LABELING: '부착중', CONVERTED: '전환완료' };
-
-function renderConvTable() {
-  const rows = convRows();
-  const pageSize = 40;
-  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
-  state.labels.page = Math.min(Math.max(1, state.labels.page), pages);
-  const pageRows = rows.slice((state.labels.page - 1) * pageSize, state.labels.page * pageSize);
-  const tbl = $('#convTable');
-  if (!tbl) return;
-  tbl.innerHTML = '<thead><tr><th>품목</th><th>전환 상태</th><th>미부착</th><th>창고</th><th>박스</th><th>push</th><th>작업</th></tr></thead><tbody>' +
-    (pageRows.length ? pageRows.map((s) => {
-      const mcls = s.migration_status === 'CONVERTED' ? 'ok' : s.migration_status === 'LABELING' ? 'blue' : s.migration_status === 'AUDITED' ? 'warn' : 'gray';
-      return '<tr data-conv-sku="' + esc(s.sku) + '">' +
-        '<td><div class="mono small">' + esc(s.sku) + '</div><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div></td>' +
-        '<td><span class="badge ' + mcls + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span></td>' +
-        '<td class="mono">' + fmtNum(s.unlabeled_qty) + '</td>' +
-        '<td class="mono">' + fmtNum(s.in_stock_qty) + '</td>' +
-        '<td class="mono">' + fmtNum(s.boxed_qty) + '</td>' +
-        '<td>' + (s.push_locked ? '<span class="badge warn">잠김</span>' : '<span class="badge ok">해제</span>') + '</td>' +
-        '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' +
-          (can('can_adjust_stock') ? '<button class="btn small" type="button" data-conv-audit="' + esc(s.sku) + '">실사 입력</button>' : '') +
-          (can('can_print_label') && (s.unlabeled_qty || 0) > 0 ? '<button class="btn small primary" type="button" data-conv-label="' + esc(s.sku) + '">라벨 발행</button>' : '') +
-        '</div></td></tr>';
-    }).join('') : '<tr><td colspan="7" class="dim">조건에 맞는 품목이 없습니다.</td></tr>') + '</tbody>';
-  $('#convCount').textContent = rows.length + '개 품목';
-  renderPager($('#convPager'), state.labels.page, pages, (p) => { state.labels.page = p; renderConvTable(); });
-}
-
-function renderPager(el, page, pages, onGo) {
-  if (!el) return;
-  el.innerHTML = '<button class="btn small ghost" type="button" data-pg="prev"' + (page <= 1 ? ' disabled' : '') + '>이전</button>' +
-    '<span class="pg-info">' + page + ' / ' + pages + '</span>' +
-    '<button class="btn small ghost" type="button" data-pg="next"' + (page >= pages ? ' disabled' : '') + '>다음</button>';
-  el.onclick = (e) => {
-    const b = e.target.closest('[data-pg]');
-    if (!b || b.disabled) return;
-    onGo(b.dataset.pg === 'prev' ? page - 1 : page + 1);
-  };
-}
-
-async function loadAuditPending() {
-  const panels = [$('#auditPending'), $('#stockAuditPending')];
-  let rows = [];
-  try {
-    const { data } = await sb.from('fc_init_audits').select('*').eq('status', 'PENDING').order('id', { ascending: false }).limit(20);
-    rows = data || [];
-  } catch (e) { rows = []; }
-  const html = !rows.length ? '' : '<b>초기 실사 차액 승인 대기 ' + rows.length + '건</b>' + rows.map((a) =>
-    '<div class="queue-row" style="margin-top:6px">' +
-      '<div class="q-main"><div class="q-name">' + esc(a.sku) + ' · ' + esc(itemName(a.sku)) + '</div>' +
-      '<div class="dim small">기준 ' + a.expected_qty + ' → 실사 ' + a.counted_qty + ' (차액 ' + (a.diff > 0 ? '+' : '') + a.diff + ') · 요청 ' + esc(a.requested_by || '') + ' ' + esc(kstDateTime(a.requested_at)) + (a.note ? ' · ' + esc(a.note) : '') + '</div></div>' +
-      (can('is_admin') ? '<div class="q-actions"><button class="btn small primary" type="button" data-audit-approve="' + a.id + '">승인</button><button class="btn small ghost" type="button" data-audit-reject="' + a.id + '">반려</button></div>' : '<span class="badge warn">관리자 승인 대기</span>') +
-    '</div>').join('');
-  panels.forEach((p) => { if (!p) return; p.hidden = !rows.length; p.innerHTML = html; });
-  document.onclick = document.onclick;
-  if (!window.__auditHandlersBound) {
-    window.__auditHandlersBound = true;
-    document.addEventListener('click', async (e) => {
-      const ap = e.target.closest('[data-audit-approve]');
-      const rj = e.target.closest('[data-audit-reject]');
-      if (ap) {
-        formModal({
-          title: '초기 실사 차액 승인',
-          sub: '확인 문구를 그대로 입력해야 승인됩니다: 초기실사 승인',
-          fields: [{ name: 'phrase', label: '확인 문구', value: '', placeholder: '초기실사 승인', span2: true }],
-          submitText: '승인',
-          onSubmit: async (v) => {
-            const res = await rpc('fc_initial_audit_approve', { p_audit_id: Number(ap.dataset.auditApprove), p_approve: true, p_phrase: v.phrase });
-            toast('실사 차액을 승인했습니다(차액 ' + res.diff + ')', 'ok');
-            await refreshCoreStock(); await loadAuditPending(); renderConvProgress(); renderConvTable();
-          }
-        });
-      } else if (rj) {
-        try {
-          await rpc('fc_initial_audit_approve', { p_audit_id: Number(rj.dataset.auditReject), p_approve: false, p_phrase: '' });
-          toast('실사 기록을 반려했습니다', 'ok');
-          await loadAuditPending();
-        } catch (err) { toast(err.message, 'err'); }
-      }
-    });
-  }
-}
-
-/* =====================================================================
-   입고
-   ===================================================================== */
-async function loadInbound() {
-  state.loaded.inbound = true;
-  await Promise.all([loadInboundItems(), loadInboundRecent()]);
-}
-
-function inboundFiltered() {
-  const q = (state.in.search || '').trim().toLowerCase();
-  const catSel = deepestSelected(state.in);
-  return state.stockView.filter((s) => {
-    if (!itemMatchesCategory(s, catSel, state.catIndex)) return false;
-    if (q && !(s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '')).toLowerCase().includes(q)) return false;
-    return true;
-  }).sort((a, b) => a.sku.localeCompare(b.sku));
-}
-
-async function loadInboundItems() { state.in.page = 1; renderInboundItems(); }
-
-function renderInboundItems() {
-  const rows = inboundFiltered();
-  const pageSize = 30;
-  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
-  state.in.page = Math.min(Math.max(1, state.in.page), pages);
-  const pageRows = rows.slice((state.in.page - 1) * pageSize, state.in.page * pageSize);
-  const tbl = $('#inItemTable');
-  if (!tbl) return;
-  tbl.innerHTML = '<thead><tr><th>품목</th><th>SKU</th><th>가용</th><th>미부착</th><th>창고</th></tr></thead><tbody>' +
-    (pageRows.length ? pageRows.map((s) =>
-      '<tr data-in-sku="' + esc(s.sku) + '" style="cursor:pointer' + (state.in.selectedSku === s.sku ? ';background:#eaf1fd' : '') + '">' +
-      '<td><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div><div class="dim small">' + esc(s.option_name || '') + '</div></td>' +
-      '<td class="mono small">' + esc(s.sku) + '</td><td class="mono">' + fmtNum(s.available_qty) + '</td><td class="mono">' + fmtNum(s.unlabeled_qty) + '</td><td class="mono">' + fmtNum(s.in_stock_qty) + '</td></tr>'
-    ).join('') : '<tr><td colspan="5" class="dim">검색 결과가 없습니다.</td></tr>') + '</tbody>';
-  renderPager($('#inPager'), state.in.page, pages, (p) => { state.in.page = p; renderInboundItems(); });
-  renderInChosen();
-}
-
-function renderInChosen() {
-  const el = $('#inChosen');
-  const s = state.in.selectedSku ? state.stockMap.get(state.in.selectedSku) : null;
-  if (!s) { el.innerHTML = '<div class="dim small">왼쪽 목록에서 품목을 고르세요.</div>'; return; }
-  el.innerHTML = '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + '</b></div>' +
-    '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
-    '<div><span>카테고리</span><b>' + esc(s.category_path || '-') + '</b></div>' +
-    '<div><span>현재 가용 / 창고 / 미부착</span><b class="mono">' + fmtNum(s.available_qty) + ' / ' + fmtNum(s.in_stock_qty) + ' / ' + fmtNum(s.unlabeled_qty) + '</b></div>' +
-    '<div><span>전환 상태</span><b>' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</b></div>';
-  $('#inSelectedInfo').textContent = '';
-}
-
-async function loadInboundRecent() {
-  const { data: receipts } = await sb.from('fc_receipts').select('*').order('id', { ascending: false }).limit(30);
-  const rows = receipts || [];
-  const wrap = $('#inRecent');
-  if (!wrap) return;
-  const KIND_KO = { RECEIVE: '입고', JIT: '즉석 발급', INITIAL_LOAD: '초기 발크', ADJUST: '조정', RETURN_RESTOCK: '반품 복귀' };
-  wrap.innerHTML = rows.length ? rows.map((r) =>
-    '<div class="recent-row"><div><b class="mono">' + esc(r.sku) + '</b> · ' + esc(itemName(r.sku)) + '</div>' +
-    '<div class="dim small">' + esc(KIND_KO[r.kind] || r.kind) + ' · ' + (r.qty > 0 ? '+' : '') + r.qty + ' · ' + esc(kstr(r.actor)) + ' · ' + esc(kstDateTime(r.created_at)) + (r.note ? ' · ' + esc(r.note) : '') + '</div></div>'
-  ).join('') : '<div class="dim small">입고 내역이 없습니다.</div>';
-}
-function kstr(v) { return String(v == null ? '' : v); }
-
-async function submitInbound() {
-  const sku = state.in.selectedSku;
-  if (!sku) { toast('품목을 먼저 고르세요', 'err'); return; }
-  const qty = Math.max(1, Math.floor(Number($('#inQty').value || 1)));
-  if (qty > 500) { toast('수량은 1~500 사이여야 합니다', 'err'); return; }
-  const note = $('#inNote').value.trim();
-  const btn = $('#btnInSubmit');
-  btn.disabled = true;
-  try {
-    const res = await rpc('fc_receive_and_generate', { p_sku: sku, p_qty: qty, p_note: note });
-    playOk();
-    state.in.receiptSerials = res.serials;
-    const box = $('#inResult');
-    box.hidden = false;
-    box.innerHTML = '<b>고유번호 ' + res.qty + '개를 발급했습니다</b> · 접수 #' + res.receipt_id +
-      '<div class="serial-list">' + res.serials.map((s) => '<span class="badge ok mono">' + esc(s) + '</span>').join('') + '</div>' +
-      '<button class="btn primary small" type="button" id="btnInLabelPrint">라벨 출력 (' + res.qty + '매)</button>';
-    $('#btnInLabelPrint').addEventListener('click', async () => {
-      const rows = res.serials.map((s) => ({ serial_no: s, sku, name: itemName(sku) }));
-      try {
-        await printSerialsFlow(rows, { preset: $('#lblPreset').value || 'ILABEL880', startCell: Number($('#lblStart').value || 1), format: $('#lblFormat').value, kind: 'RECEIVE', title: '입고 라벨 · ' + itemName(sku) });
-      } catch (err) { toast(err.message, 'err'); }
-    });
-    $('#inNote').value = '';
-    await refreshCoreStock();
-    await Promise.all([loadInboundRecent(), loadInboundItems()]);
-  } catch (err) {
-    toast(err.message, 'err', 4000);
-  } finally { btn.disabled = false; }
-}
-
-/* =====================================================================
-   재고
+   4. 재고
    ===================================================================== */
 async function loadStock() {
   if (!state.stockView.length) await refreshCoreStock();
@@ -1582,18 +1435,13 @@ async function loadStock() {
   renderStock();
   loadAuditPending();
 }
-
 function ensureStockAuditPanel() {
   if ($('#stockAuditPending')) return;
   const view = $('#view-stock');
   const div = document.createElement('div');
-  div.className = 'warn-box';
-  div.id = 'stockAuditPending';
-  div.hidden = true;
-  div.style.marginTop = '12px';
+  div.className = 'warn-box'; div.id = 'stockAuditPending'; div.hidden = true; div.style.marginTop = '12px';
   view.appendChild(div);
 }
-
 function stockFiltered() {
   const f = state.stock;
   const q = (f.search || '').trim().toLowerCase();
@@ -1607,15 +1455,6 @@ function stockFiltered() {
     return true;
   }).sort((a, b) => a.sku.localeCompare(b.sku));
 }
-
-function kstDateTimeFull(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return String(iso);
-  return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
-}
-
-/* 재고 탭 [재고 엑셀 받기] — 현재 화면 필터(분류·부품군·전환상태·검색어) 결과 전체를 .xlsx 로 */
 function downloadStockExcel() {
   if (typeof XLSX === 'undefined') { toast('엑셀 라이브러리를 불러오지 못했습니다', 'err', 3600); return; }
   const rows = stockFiltered();
@@ -1625,11 +1464,8 @@ function downloadStockExcel() {
     const name = stockExcelFileName(todayKst());
     XLSX.writeFile(wb, name);
     toast('재고 엑셀을 저장했습니다 · ' + rows.length + '개 품목 · ' + name, 'ok', 3600);
-  } catch (err) {
-    toast('재고 엑셀을 만들지 못했습니다: ' + ((err && err.message) || ''), 'err', 4200);
-  }
+  } catch (err) { toast('재고 엑셀을 만들지 못했습니다: ' + ((err && err.message) || ''), 'err', 4200); }
 }
-
 function renderStock() {
   const rows = stockFiltered();
   const sum = rows.reduce((a, s) => {
@@ -1653,7 +1489,9 @@ function renderStock() {
     (pageRows.length ? pageRows.map((s) => {
       const mcls = s.migration_status === 'CONVERTED' ? 'ok' : s.migration_status === 'LABELING' ? 'blue' : s.migration_status === 'AUDITED' ? 'warn' : 'gray';
       return '<tr data-stock-sku="' + esc(s.sku) + '" style="cursor:pointer">' +
-        '<td><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div><div class="dim small mono">' + esc(s.sku) + (s.option_name ? ' · ' + esc(s.option_name) : '') + ' · ' + esc(s.model || '') + (s.part_group ? ' / ' + esc(s.part_group) : '') + '</div></td>' +
+        '<td><div style="display:flex;gap:8px;align-items:center">' + thumbHtml(s.sku) +
+          '<div style="min-width:0"><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div>' +
+          '<div class="dim small mono">' + esc(s.sku) + (s.option_name ? ' · ' + esc(s.option_name) : '') + ' · ' + esc(s.model || '') + (s.part_group ? ' / ' + esc(s.part_group) : '') + '</div></div></div></td>' +
         '<td class="mono"><b>' + fmtNum(s.available_qty) + '</b></td><td class="mono">' + fmtNum(s.reserved_qty) + '</td><td class="mono">' + fmtNum(s.boxed_qty) + '</td>' +
         '<td class="mono">' + fmtNum(s.physical_qty) + '</td><td class="mono">' + fmtNum(s.in_stock_qty) + '</td><td class="mono">' + fmtNum(s.unlabeled_qty) + '</td><td class="mono">' + fmtNum(s.discarded_qty) + '</td>' +
         '<td><span class="badge ' + mcls + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span>' + (s.push_locked ? ' <span class="badge warn">잠김</span>' : '') + '</td>' +
@@ -1662,8 +1500,7 @@ function renderStock() {
   $('#stockCount').textContent = rows.length + '개 품목';
   renderPager($('#stockPager'), state.stock.page, pages, (p) => { state.stock.page = p; renderStock(); });
 }
-
-const SERIAL_STATUS_KO = { IN_STOCK: '창고재고', RESERVED: '박스(출고 대기)', SHIPPED: '출고됨', RETURNED: '반품 도착', DISCARDED: '폐기', VOID: '무효' };
+const SERIAL_STATUS_KO = { IN_STOCK: '창고재고', RESERVED: '출고 대기(피킹)', SHIPPED: '출고됨', RETURNED: '반품 도착', DISCARDED: '폐기', VOID: '무효' };
 const SERIAL_STATUS_CLS = { IN_STOCK: 'ok', RESERVED: 'blue', SHIPPED: 'gray', RETURNED: 'warn', DISCARDED: 'err', VOID: 'gray' };
 
 async function openStockDetail(sku) {
@@ -1676,7 +1513,8 @@ async function openStockDetail(sku) {
   const counts = {};
   list.forEach((x) => { counts[x.status] = (counts[x.status] || 0) + 1; });
   const body =
-    '<div class="kv">' +
+    '<div style="display:flex;gap:12px;align-items:flex-start">' + thumbHtml(sku, 'lg') +
+      '<div class="kv" style="flex:1">' +
       '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + '</b></div>' +
       '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
       '<div><span>옵션</span><b>' + esc(s.option_name || '-') + '</b></div>' +
@@ -1684,7 +1522,7 @@ async function openStockDetail(sku) {
       '<div><span>가용 = 미부착 + 창고 − 예약</span><b class="mono">' + fmtNum(s.available_qty) + ' = ' + fmtNum(s.unlabeled_qty) + ' + ' + fmtNum(s.in_stock_qty) + ' − ' + fmtNum(s.reserved_qty) + '</b></div>' +
       '<div><span>박스 작업중 / 총 실물 / 폐기</span><b class="mono">' + fmtNum(s.boxed_qty) + ' / ' + fmtNum(s.physical_qty) + ' / ' + fmtNum(s.discarded_qty) + '</b></div>' +
       '<div><span>카페24 push</span><b>' + (s.last_pushed_qty == null ? '-' : fmtNum(s.last_pushed_qty)) + (s.push_locked ? ' (잠김 · 초기 미전환)' : '') + ' · version ' + esc(s.version) + '</b></div>' +
-    '</div>' +
+      '</div></div>' +
     '<div style="display:flex;gap:6px;margin:10px 0;flex-wrap:wrap">' +
       (can('can_adjust_stock') ? '<button class="btn primary" type="button" id="sdAdjust">실사 조정</button>' : '') +
       (can('can_adjust_stock') ? '<button class="btn" type="button" id="sdAudit">초기 실사 입력</button>' : '') +
@@ -1697,12 +1535,9 @@ async function openStockDetail(sku) {
       '<td class="small mono">' + esc(kstDate(x.received_at)) + '</td><td class="mono small">' + esc(x.last_tracking_no || '-') + '</td></tr>').join('') : '<tr><td colspan="6" class="dim">시리얼이 아직 없습니다(미부착 버킷 상태).</td></tr>') +
     '</tbody></table></div>';
   const ctl = showModal({ title: '재고 상세 · ' + s.sku, wide: true, bodyHtml: body });
-  const adjustBtn = $('#sdAdjust', ctl.body);
-  if (adjustBtn) adjustBtn.addEventListener('click', () => { ctl.close(); openStockAdjustModal(sku); });
-  const auditBtn = $('#sdAudit', ctl.body);
-  if (auditBtn) auditBtn.addEventListener('click', () => { ctl.close(); openAuditSubmitModal(sku); });
+  const adjustBtn = $('#sdAdjust', ctl.body); if (adjustBtn) adjustBtn.addEventListener('click', () => { ctl.close(); openStockAdjustModal(sku); });
+  const auditBtn = $('#sdAudit', ctl.body); if (auditBtn) auditBtn.addEventListener('click', () => { ctl.close(); openAuditSubmitModal(sku); });
 }
-
 function openStockAdjustModal(sku) {
   const s = state.stockMap.get(sku);
   formModal({
@@ -1721,7 +1556,6 @@ function openStockAdjustModal(sku) {
     }
   });
 }
-
 function openAuditSubmitModal(sku) {
   const s = state.stockMap.get(sku);
   formModal({
@@ -1742,53 +1576,418 @@ function openAuditSubmitModal(sku) {
 }
 
 /* =====================================================================
-   고유번호 · 반품
+   5. 입고·라벨
+   ===================================================================== */
+function setInboundSubtab(name) {
+  state.inboundSubtab = name === 'labels' ? 'labels' : 'in';
+  $$('#inboundSubtabs .subtab').forEach((b) => b.classList.toggle('active', b.dataset.subtab === state.inboundSubtab));
+  $('#sub-inbound').hidden = state.inboundSubtab !== 'in';
+  $('#sub-labels').hidden = state.inboundSubtab !== 'labels';
+  if (state.inboundSubtab === 'labels') loadLabels().catch((e) => toast(e.message, 'err'));
+  else loadInbound().catch((e) => toast(e.message, 'err'));
+}
+function loadInboundView() {
+  return state.inboundSubtab === 'labels' ? loadLabels() : loadInbound();
+}
+
+const MIG_KO = { UNLABELED: '미착수', AUDITED: '실사완료', LABELING: '부착중', CONVERTED: '전환완료' };
+
+async function loadInbound() {
+  state.loaded.inbound = true;
+  await Promise.all([loadInboundItems(), loadInboundRecent()]);
+}
+function inboundFiltered() {
+  const q = (state.in.search || '').trim().toLowerCase();
+  const catSel = deepestSelected(state.in);
+  return state.stockView.filter((s) => {
+    if (!itemMatchesCategory(s, catSel, state.catIndex)) return false;
+    if (q && !(s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '')).toLowerCase().includes(q)) return false;
+    return true;
+  }).sort((a, b) => a.sku.localeCompare(b.sku));
+}
+async function loadInboundItems() { state.in.page = 1; renderInboundItems(); }
+function renderInboundItems() {
+  const rows = inboundFiltered();
+  const pageSize = 30;
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  state.in.page = Math.min(Math.max(1, state.in.page), pages);
+  const pageRows = rows.slice((state.in.page - 1) * pageSize, state.in.page * pageSize);
+  const tbl = $('#inItemTable');
+  if (!tbl) return;
+  tbl.innerHTML = '<thead><tr><th>품목</th><th>SKU</th><th>가용</th><th>미부착</th><th>창고</th></tr></thead><tbody>' +
+    (pageRows.length ? pageRows.map((s) =>
+      '<tr data-in-sku="' + esc(s.sku) + '" style="cursor:pointer' + (state.in.selectedSku === s.sku ? ';background:#eaf1fd' : '') + '">' +
+      '<td><div style="display:flex;gap:8px;align-items:center">' + thumbHtml(s.sku, 'sm') +
+        '<div style="min-width:0"><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div><div class="dim small">' + esc(s.option_name || '') + '</div></div></div></td>' +
+      '<td class="mono small">' + esc(s.sku) + '</td><td class="mono">' + fmtNum(s.available_qty) + '</td><td class="mono">' + fmtNum(s.unlabeled_qty) + '</td><td class="mono">' + fmtNum(s.in_stock_qty) + '</td></tr>'
+    ).join('') : '<tr><td colspan="5" class="dim">검색 결과가 없습니다.</td></tr>') + '</tbody>';
+  renderPager($('#inPager'), state.in.page, pages, (p) => { state.in.page = p; renderInboundItems(); });
+  renderInChosen();
+}
+function renderInChosen() {
+  const el = $('#inChosen');
+  const s = state.in.selectedSku ? state.stockMap.get(state.in.selectedSku) : null;
+  if (!s) { el.innerHTML = '<div class="dim small">왼쪽 목록에서 품목을 고르세요.</div>'; return; }
+  el.innerHTML = '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + '</b></div>' +
+    '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
+    '<div><span>카테고리</span><b>' + esc(s.category_path || '-') + '</b></div>' +
+    '<div><span>현재 가용 / 창고 / 미부착</span><b class="mono">' + fmtNum(s.available_qty) + ' / ' + fmtNum(s.in_stock_qty) + ' / ' + fmtNum(s.unlabeled_qty) + '</b></div>' +
+    '<div><span>전환 상태</span><b>' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</b></div>';
+  $('#inSelectedInfo').textContent = '';
+}
+async function loadInboundRecent() {
+  const { data: receipts } = await sb.from('fc_receipts').select('*').order('id', { ascending: false }).limit(30);
+  const rows = receipts || [];
+  const wrap = $('#inRecent');
+  if (!wrap) return;
+  const KIND_KO = { RECEIVE: '입고', JIT: '즉석 발급', INITIAL_LOAD: '초기 적재', ADJUST: '조정', RETURN_RESTOCK: '반품 복귀' };
+  wrap.innerHTML = rows.length ? rows.map((r) =>
+    '<div class="recent-row"><div><b class="mono">' + esc(r.sku) + '</b> · ' + esc(itemName(r.sku)) + '</div>' +
+    '<div class="dim small">' + esc(KIND_KO[r.kind] || r.kind) + ' · ' + (r.qty > 0 ? '+' : '') + r.qty + ' · ' + esc(kstr(r.actor)) + ' · ' + esc(kstDateTime(r.created_at)) + (r.note ? ' · ' + esc(r.note) : '') + '</div></div>'
+  ).join('') : '<div class="dim small">입고 내역이 없습니다.</div>';
+}
+function kstr(v) { return String(v == null ? '' : v); }
+async function submitInbound() {
+  const sku = state.in.selectedSku;
+  if (!sku) { toast('품목을 먼저 고르세요', 'err'); return; }
+  const qty = Math.max(1, Math.floor(Number($('#inQty').value || 1)));
+  if (qty > 500) { toast('수량은 1~500 사이여야 합니다', 'err'); return; }
+  const note = $('#inNote').value.trim();
+  const btn = $('#btnInSubmit');
+  btn.disabled = true;
+  try {
+    const res = await rpc('fc_receive_and_generate', { p_sku: sku, p_qty: qty, p_note: note });
+    playOk();
+    const box = $('#inResult');
+    box.hidden = false;
+    box.innerHTML = '<b>고유번호 ' + res.qty + '개를 발급했습니다</b> · 접수 #' + res.receipt_id +
+      '<div class="serial-list">' + res.serials.map((s) => '<span class="badge ok mono">' + esc(s) + '</span>').join('') + '</div>' +
+      '<button class="btn primary small" type="button" id="btnInLabelPrint">라벨 출력 (' + res.qty + '매)</button>';
+    $('#btnInLabelPrint').addEventListener('click', async () => {
+      const rows = res.serials.map((s) => ({ serial_no: s, sku, name: itemName(sku) }));
+      try { await printSerialsFlow(rows, { preset: $('#lblPreset').value || 'ILABEL880', startCell: Number($('#lblStart').value || 1), format: $('#lblFormat').value, kind: 'RECEIVE', title: '입고 라벨 · ' + itemName(sku) }); }
+      catch (err) { toast(err.message, 'err'); }
+    });
+    $('#inNote').value = '';
+    await refreshCoreStock();
+    await Promise.all([loadInboundRecent(), loadInboundItems()]);
+  } catch (err) { toast(err.message, 'err', 4000); }
+  finally { btn.disabled = false; }
+}
+
+async function printSerialsFlow(serials, opts) {
+  const o = opts || {};
+  if (!serials || !serials.length) { toast('인쇄할 고유번호가 없습니다', 'err'); return; }
+  const preset = o.preset || $('#lblPreset').value || 'ILABEL880';
+  const startCell = Math.max(1, Number(o.startCell || $('#lblStart').value || 1));
+  const kind = o.kind || 'RECEIVE';
+  const batch = await rpc('fc_label_batch_create', {
+    p_serials: serials.map((s) => s.serial_no), p_preset: preset, p_start_cell: startCell, p_kind: kind, p_note: o.note || ''
+  });
+  openPrinterForBatch(batch.batch_id, serials, { ...o, preset, startSlot: startCell, kind });
+}
+function openPrinterForBatch(batchId, rows, o) {
+  printer.open(rows, {
+    preset: o.preset, format: o.format, startSlot: o.startSlot || 1,
+    title: o.title || ('고유번호 라벨 · 배치 #' + batchId),
+    confirmText: '인쇄 완료 확인',
+    lockBoundary: !!o.lockBoundary, boundary: o.lockBoundary ? false : undefined,
+    onConfirm: async () => {
+      await rpc('fc_label_batch_confirm', { p_batch_id: batchId });
+      let attached = false;
+      if (o.autoAttach && can('can_inbound')) {
+        try { await rpc('fc_label_batch_attach', { p_batch_id: batchId }); attached = true; } catch (e) {}
+      }
+      toast(attached ? '인쇄·부착 완료로 기록했습니다' : '인쇄 완료로 기록했습니다. 붙인 뒤 [최근 라벨 배치]에서 [부착 완료]를 누르세요', 'ok', 3600);
+      if (state.loaded.labels) { await Promise.all([loadUnprinted(), loadBatches()]).catch(() => {}); }
+      if (o.onDone) { try { o.onDone(); } catch (e) {} }
+    }
+  });
+}
+
+function labelPreviewRows() {
+  return [
+    { serial_no: makeSerial('00000097'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
+    { serial_no: makeSerial('00000098'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
+    { serial_no: makeSerial('00000099'), sku: 'FCV-EX-001', name: '예시 품목 · 액정 모듈' },
+    { serial_no: makeSerial('00000100'), sku: 'FCV-EX-002', name: '예시 품목 · 배터리' },
+    { serial_no: makeSerial('00000101'), sku: 'FCV-EX-002', name: '예시 품목 · 배터리' }
+  ];
+}
+function applyPreviewLabelSettings(info) {
+  if (!info) return;
+  const lp = $('#lblPreset'); if (lp && info.preset) lp.value = info.preset;
+  const ls = $('#lblStart'); if (ls && info.startSlot != null) ls.value = String(info.startSlot);
+  const lf = $('#lblFormat'); if (lf && info.format) lf.value = info.format;
+}
+function openLabelPreview(opts) {
+  const o = opts || {};
+  const preset = o.preset || ($('#lblPreset') && $('#lblPreset').value) || 'ILABEL880';
+  const startSlot = Number(o.startSlot || ($('#lblStart') && $('#lblStart').value) || 1);
+  const format = o.format || ($('#lblFormat') && $('#lblFormat').value) || 'qr';
+  return printer.open(labelPreviewRows(), {
+    preset, startSlot, format, title: '라벨 도면 미리보기 · 칸 선택', preview: true,
+    onChange: (info) => applyPreviewLabelSettings(info), onClose: (info) => applyPreviewLabelSettings(info)
+  });
+}
+
+async function loadLabels() {
+  ensureLabelBatchHandlers();
+  state.loaded.labels = true;
+  await refreshCoreStock();
+  await Promise.all([loadUnprinted(), loadBatches(), loadAuditPending()]);
+  renderConvProgress(); renderConvTable();
+}
+async function loadUnprinted() {
+  const serials = await fetchAll('fc_serials', 'serial_no,sku,status,received_at,label_printed_at', {
+    filter: (q) => q.is('label_printed_at', null).in('status', ['IN_STOCK', 'RESERVED']),
+    order: 'serial_no', maxRows: 2000, pageSize: 1000
+  });
+  const map = new Map();
+  serials.forEach((s) => {
+    if (!map.has(s.sku)) map.set(s.sku, { sku: s.sku, name: itemName(s.sku), serials: [] });
+    map.get(s.sku).serials.push(s.serial_no);
+  });
+  state.labels.unprinted = Array.from(map.values()).sort((a, b) => a.sku.localeCompare(b.sku));
+  state.labels.unprinted.forEach((g) => { if (state.labels.qty[g.sku] == null) state.labels.qty[g.sku] = 1; });
+  renderUnprinted();
+}
+function renderUnprinted() {
+  const wrap = $('#unprintedList');
+  if (!wrap) return;
+  const q = (state.labels.printSearch || '').trim().toLowerCase();
+  const groups = state.labels.unprinted.filter((g) => !q || (g.sku + ' ' + g.name).toLowerCase().includes(q));
+  const total = groups.reduce((a, g) => a + g.serials.length, 0);
+  const info = $('#unprintedInfo');
+  if (info) info.textContent = '품목 ' + groups.length + '개 · 미출력 고유번호 ' + total + '개';
+  if (!groups.length) { wrap.innerHTML = '<div class="dim small">미출력 고유번호가 없습니다.</div>'; return; }
+  wrap.innerHTML = groups.slice(0, 400).map((g) => {
+    const qty = Math.min(g.serials.length, Math.max(0, Number(state.labels.qty[g.sku] || 0)));
+    return '<div class="lbl-group-row" data-unp-sku="' + esc(g.sku) + '">' +
+      '<div class="lg-main"><div class="lg-sku">' + esc(g.sku) + ' · 미출력 ' + g.serials.length + '개</div><div class="lg-name">' + esc(g.name) + '</div></div>' +
+      '<div class="lg-side"><input class="input mono" type="number" min="0" max="' + g.serials.length + '" value="' + qty + '" data-unp-qty="' + esc(g.sku) + '" aria-label="출력 매수" />' +
+      '<button class="btn small ghost" type="button" data-unp-max="' + esc(g.sku) + '">최대</button></div></div>';
+  }).join('');
+}
+function ensureLabelBatchHandlers() {
+  if (ensureLabelBatchHandlers.done) return;
+  ensureLabelBatchHandlers.done = true;
+  const list = $('#batchList');
+  if (!list) return;
+  list.addEventListener('click', async (e) => {
+    const confirmBtn = e.target.closest('[data-batch-confirm]');
+    const attachBtn = e.target.closest('[data-batch-attach]');
+    const reopenBtn = e.target.closest('[data-batch-reopen]');
+    const reprintBtn = e.target.closest('[data-batch-reprint]');
+    try {
+      if (confirmBtn) {
+        confirmBtn.disabled = true;
+        await rpc('fc_label_batch_confirm', { p_batch_id: Number(confirmBtn.dataset.batchConfirm) });
+        toast('인쇄 완료로 기록했습니다', 'ok');
+        await Promise.all([loadBatches(), loadAuditPending()]);
+      } else if (attachBtn) {
+        attachBtn.disabled = true;
+        const res = await rpc('fc_label_batch_attach', { p_batch_id: Number(attachBtn.dataset.batchAttach) });
+        toast('부착 완료 — 전환완료 품목 ' + ((res.converted_skus || []).length) + '개', 'ok');
+        await refreshCoreStock(); await Promise.all([loadBatches(), loadAuditPending()]);
+        renderConvProgress(); renderConvTable();
+      } else if (reopenBtn) {
+        const batchId = Number(reopenBtn.dataset.batchReopen);
+        const rows = await batchRowsFor(batchId);
+        printer.open(rows, {
+          preset: reopenBtn.dataset.preset || 'ILABEL880', title: '라벨 배치 #' + batchId, confirmText: '인쇄 완료 확인',
+          onConfirm: async () => { await rpc('fc_label_batch_confirm', { p_batch_id: batchId }); toast('인쇄 완료로 기록했습니다', 'ok'); await Promise.all([loadBatches(), loadUnprinted()]); }
+        });
+      } else if (reprintBtn) {
+        const batchId = Number(reprintBtn.dataset.batchReprint);
+        const rows = await batchRowsFor(batchId);
+        await printSerialsFlow(rows, { preset: reprintBtn.dataset.preset || $('#lblPreset').value, kind: 'REPRINT', title: '재출력 (원 배치 #' + batchId + ')' });
+      }
+    } catch (err) { toast(err.message, 'err', 3800); if (confirmBtn) confirmBtn.disabled = false; if (attachBtn) attachBtn.disabled = false; }
+  });
+}
+async function batchRowsFor(batchId) {
+  const { data } = await sb.from('fc_label_batch_serials').select('serial_no,sku,cell_no').eq('batch_id', batchId).order('cell_no', { ascending: true });
+  return (data || []).map((r) => ({ serial_no: r.serial_no, sku: r.sku || '', name: itemName(r.sku) }));
+}
+async function loadBatches() {
+  const { data: batches } = await sb.from('fc_label_batches').select('*').order('batch_id', { ascending: false }).limit(12);
+  const list = batches || [];
+  state.labels.batches = list;
+  const ids = list.map((b) => b.batch_id);
+  let rows = [];
+  if (ids.length) {
+    const res = await sb.from('fc_label_batch_serials').select('batch_id,serial_no,sku,cell_no').in('batch_id', ids).limit(1000);
+    rows = res.data || [];
+  }
+  state.labels.batchRows = {};
+  rows.forEach((r) => { (state.labels.batchRows[r.batch_id] = state.labels.batchRows[r.batch_id] || []).push(r); });
+  renderBatches();
+}
+const BATCH_KIND_KO = { RECEIVE: '입고', INITIAL_BULK: '초기 벌크', JIT: '즉석 발급', REPRINT: '재출력' };
+const BATCH_STATUS_KO = { CREATED: '인쇄 전', PRINTED: '인쇄 완료', ATTACHED: '부착 완료', CANCELED: '취소' };
+function renderBatches() {
+  const wrap = $('#batchList');
+  if (!wrap) return;
+  const list = state.labels.batches;
+  if (!list.length) { wrap.innerHTML = '<div class="dim small">라벨 배치 기록이 없습니다.</div>'; return; }
+  wrap.innerHTML = list.map((b) => {
+    const cls = b.status === 'ATTACHED' ? 'ok' : b.status === 'PRINTED' ? 'blue' : b.status === 'CREATED' ? 'warn' : 'gray';
+    const actions = [];
+    if (b.status === 'CREATED') actions.push('<button class="btn small primary" type="button" data-batch-reopen="' + b.batch_id + '" data-preset="' + esc(b.preset) + '">열어서 인쇄</button>');
+    if (b.status === 'CREATED') actions.push('<button class="btn small" type="button" data-batch-confirm="' + b.batch_id + '">인쇄 완료 확인</button>');
+    if (b.status === 'PRINTED') actions.push('<button class="btn small primary" type="button" data-batch-attach="' + b.batch_id + '">부착 완료</button>');
+    if (b.status === 'PRINTED' || b.status === 'ATTACHED') actions.push('<button class="btn small ghost" type="button" data-batch-reprint="' + b.batch_id + '" data-preset="' + esc(b.preset) + '">재출력</button>');
+    return '<div class="batch-row"><div class="b-main"><b>#' + b.batch_id + '</b> ' + esc(BATCH_KIND_KO[b.kind] || b.kind) + ' · ' + esc(b.preset) + ' · ' + (b.cell_count || 0) + '매 ' +
+      '<span class="badge ' + cls + '">' + esc(BATCH_STATUS_KO[b.status] || b.status) + '</span>' +
+      '<div class="dim small">' + esc(kstDateTime(b.created_at)) + (b.created_by ? ' · ' + esc(b.created_by) : '') + '</div></div>' +
+      '<div class="b-actions">' + actions.join('') + '</div></div>';
+  }).join('');
+}
+function renderConvProgress() {
+  const wrap = $('#convProgress');
+  if (!wrap) return;
+  const sv = state.stockView;
+  const counts = { UNLABELED: 0, AUDITED: 0, LABELING: 0, CONVERTED: 0 };
+  let unlabeled = 0, locked = 0, inStock = 0;
+  sv.forEach((s) => {
+    counts[s.migration_status] = (counts[s.migration_status] || 0) + 1;
+    unlabeled += s.unlabeled_qty || 0; inStock += s.in_stock_qty || 0;
+    if (s.push_locked) locked += 1;
+  });
+  const cell = (label, val, cls) => '<div class="stat ' + (cls || '') + '"><b>' + val + '</b><span>' + label + '</span></div>';
+  wrap.innerHTML = cell('전체 품목', fmtNum(sv.length)) + cell('미착수 UNLABELED', fmtNum(counts.UNLABELED || 0), counts.UNLABELED ? 'warn' : '') +
+    cell('실사완료 AUDITED', fmtNum(counts.AUDITED || 0)) + cell('부착중 LABELING', fmtNum(counts.LABELING || 0)) +
+    cell('전환완료 CONVERTED', fmtNum(counts.CONVERTED || 0), 'ok') + cell('미부착 잔여 수량', fmtNum(unlabeled), unlabeled ? 'warn' : 'ok') +
+    cell('창고재고 시리얼', fmtNum(inStock)) + cell('push 잠금 품목', fmtNum(locked));
+  const info = $('#convInfo');
+  if (info) info.textContent = '품목 실사 → 라벨 발행 → 부착 완료 순서로 전환합니다 (미부착 0 + 부착 안 된 시리얼 0 이면 CONVERTED)';
+}
+function convRows() {
+  const f = state.labels.convFilter;
+  const q = (state.labels.convSearch || '').trim().toLowerCase();
+  let rows = state.stockView.filter((s) => {
+    if (f === 'todo') return s.migration_status !== 'CONVERTED' && ((s.unlabeled_qty || 0) > 0 || ['UNLABELED', 'AUDITED', 'LABELING'].includes(s.migration_status));
+    if (f === 'unlabeled') return (s.unlabeled_qty || 0) > 0;
+    return true;
+  });
+  if (q) rows = rows.filter((s) => (s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '')).toLowerCase().includes(q));
+  return rows;
+}
+function renderConvTable() {
+  const rows = convRows();
+  const pageSize = 40;
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  state.labels.page = Math.min(Math.max(1, state.labels.page), pages);
+  const pageRows = rows.slice((state.labels.page - 1) * pageSize, state.labels.page * pageSize);
+  const tbl = $('#convTable');
+  if (!tbl) return;
+  tbl.innerHTML = '<thead><tr><th>품목</th><th>전환 상태</th><th>미부착</th><th>창고</th><th>박스</th><th>push</th><th>작업</th></tr></thead><tbody>' +
+    (pageRows.length ? pageRows.map((s) => {
+      const mcls = s.migration_status === 'CONVERTED' ? 'ok' : s.migration_status === 'LABELING' ? 'blue' : s.migration_status === 'AUDITED' ? 'warn' : 'gray';
+      return '<tr data-conv-sku="' + esc(s.sku) + '">' +
+        '<td><div style="display:flex;gap:8px;align-items:center">' + thumbHtml(s.sku, 'sm') +
+        '<div style="min-width:0"><div class="mono small">' + esc(s.sku) + '</div><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div></div></div></td>' +
+        '<td><span class="badge ' + mcls + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span></td>' +
+        '<td class="mono">' + fmtNum(s.unlabeled_qty) + '</td><td class="mono">' + fmtNum(s.in_stock_qty) + '</td><td class="mono">' + fmtNum(s.boxed_qty) + '</td>' +
+        '<td>' + (s.push_locked ? '<span class="badge warn">잠김</span>' : '<span class="badge ok">해제</span>') + '</td>' +
+        '<td><div style="display:flex;gap:4px;flex-wrap:wrap">' +
+          (can('can_adjust_stock') ? '<button class="btn small" type="button" data-conv-audit="' + esc(s.sku) + '">실사 입력</button>' : '') +
+          (can('can_print_label') && (s.unlabeled_qty || 0) > 0 ? '<button class="btn small primary" type="button" data-conv-label="' + esc(s.sku) + '">라벨 발행</button>' : '') +
+        '</div></td></tr>';
+    }).join('') : '<tr><td colspan="7" class="dim">조건에 맞는 품목이 없습니다.</td></tr>') + '</tbody>';
+  $('#convCount').textContent = rows.length + '개 품목';
+  renderPager($('#convPager'), state.labels.page, pages, (p) => { state.labels.page = p; renderConvTable(); });
+}
+function renderPager(el, page, pages, onGo) {
+  if (!el) return;
+  el.innerHTML = '<button class="btn small ghost" type="button" data-pg="prev"' + (page <= 1 ? ' disabled' : '') + '>이전</button>' +
+    '<span class="pg-info">' + page + ' / ' + pages + '</span>' +
+    '<button class="btn small ghost" type="button" data-pg="next"' + (page >= pages ? ' disabled' : '') + '>다음</button>';
+  el.onclick = (e) => {
+    const b = e.target.closest('[data-pg]');
+    if (!b || b.disabled) return;
+    onGo(b.dataset.pg === 'prev' ? page - 1 : page + 1);
+  };
+}
+async function loadAuditPending() {
+  const panels = [$('#auditPending'), $('#stockAuditPending')];
+  let rows = [];
+  try {
+    const { data } = await sb.from('fc_init_audits').select('*').eq('status', 'PENDING').order('id', { ascending: false }).limit(20);
+    rows = data || [];
+  } catch (e) { rows = []; }
+  const html = !rows.length ? '' : '<b>초기 실사 차액 승인 대기 ' + rows.length + '건</b>' + rows.map((a) =>
+    '<div class="queue-row" style="margin-top:6px">' +
+      '<div class="q-main"><div class="q-name">' + esc(a.sku) + ' · ' + esc(itemName(a.sku)) + '</div>' +
+      '<div class="dim small">기준 ' + a.expected_qty + ' → 실사 ' + a.counted_qty + ' (차액 ' + (a.diff > 0 ? '+' : '') + a.diff + ') · 요청 ' + esc(a.requested_by || '') + ' ' + esc(kstDateTime(a.requested_at)) + (a.note ? ' · ' + esc(a.note) : '') + '</div></div>' +
+      (can('is_admin') ? '<div class="q-actions"><button class="btn small primary" type="button" data-audit-approve="' + a.id + '">승인</button><button class="btn small ghost" type="button" data-audit-reject="' + a.id + '">반려</button></div>' : '<span class="badge warn">관리자 승인 대기</span>') +
+    '</div>').join('');
+  panels.forEach((p) => { if (!p) return; p.hidden = !rows.length; p.innerHTML = html; });
+  if (!window.__auditHandlersBound) {
+    window.__auditHandlersBound = true;
+    document.addEventListener('click', async (e) => {
+      const ap = e.target.closest('[data-audit-approve]');
+      const rj = e.target.closest('[data-audit-reject]');
+      if (ap) {
+        formModal({
+          title: '초기 실사 차액 승인', sub: '확인 문구를 그대로 입력해야 승인됩니다: 초기실사 승인',
+          fields: [{ name: 'phrase', label: '확인 문구', value: '', placeholder: '초기실사 승인', span2: true }],
+          submitText: '승인',
+          onSubmit: async (v) => {
+            const res = await rpc('fc_initial_audit_approve', { p_audit_id: Number(ap.dataset.auditApprove), p_approve: true, p_phrase: v.phrase });
+            toast('실사 차액을 승인했습니다(차액 ' + res.diff + ')', 'ok');
+            await refreshCoreStock(); await loadAuditPending(); renderConvProgress(); renderConvTable();
+          }
+        });
+      } else if (rj) {
+        try {
+          await rpc('fc_initial_audit_approve', { p_audit_id: Number(rj.dataset.auditReject), p_approve: false, p_phrase: '' });
+          toast('실사 기록을 반려했습니다', 'ok'); await loadAuditPending();
+        } catch (err) { toast(err.message, 'err'); }
+      }
+    });
+  }
+}
+
+/* =====================================================================
+   6. 고유번호 · 반품
    ===================================================================== */
 const EVENT_LABELS = {
   RECEIVED: '입고', JIT_ISSUED: '즉석 발급', LABEL_PRINTED: '라벨 인쇄', LABEL_REPRINTED: '라벨 재출력',
-  LABEL_ATTACHED: '라벨 부착', BOX_BOUND: '박스 스캔', UNSCAN: '스캔 취소', UNPICK_REQUESTED: '박스에서 빼기 요청',
-  UNPICK_CONFIRMED: '실물 회수 확인', SHIPPED: '출고 확정', RETURN_ARRIVED: '반품 도착',
+  LABEL_ATTACHED: '라벨 부착', BOX_BOUND: '박스 스캔', PICK_SCANNED: '1차 피킹 스캔', UNSCAN: '스캔 취소',
+  UNPICK_REQUESTED: '빼기 요청', UNPICK_CONFIRMED: '실물 회수 확인', SHIPPED: '출고 확정', RETURN_ARRIVED: '반품 도착',
   RETURN_INSPECT_GOOD: '반품 검수 양품', RETURN_INSPECT_DISCARD: '반품 검수 폐기', DISCARDED: '폐기',
   ADJUST_IN: '조정 복구', ADJUST_OUT: '조정 차감', VOIDED: '무효', INITIAL_AUDIT_DIFF: '초기 실사 차액', INITIAL_SURPLUS: '초기 실사 초과', NOTE: '메모'
 };
 const EVENT_GROUPS = {
   inbound: ['RECEIVED', 'JIT_ISSUED'],
-  outbound: ['BOX_BOUND', 'UNSCAN', 'UNPICK_REQUESTED', 'UNPICK_CONFIRMED', 'SHIPPED'],
+  outbound: ['BOX_BOUND', 'PICK_SCANNED', 'UNSCAN', 'UNPICK_REQUESTED', 'UNPICK_CONFIRMED', 'SHIPPED'],
   return: ['RETURN_ARRIVED', 'RETURN_INSPECT_GOOD'],
   discard: ['DISCARDED', 'RETURN_INSPECT_DISCARD'],
   label: ['LABEL_PRINTED', 'LABEL_REPRINTED', 'LABEL_ATTACHED'],
   adjust: ['ADJUST_IN', 'ADJUST_OUT', 'INITIAL_AUDIT_DIFF', 'INITIAL_SURPLUS', 'VOIDED']
 };
-
 async function loadReturns() {
   state.loaded.returns = true;
   await loadReturnQueue();
-  const input = $('#retScanInput');
-  if (input) input.focus();
+  const input = $('#retScanInput'); if (input) input.focus();
 }
-
 async function lookupSerial(raw) {
   const dec = decodeSerialScan(raw);
   if (!dec.valid) {
-    playErr();
-    $('#retScanHint').textContent = '바코드를 잘못 읽었습니다: ' + (dec.serial || raw);
-    toast('바코드를 잘못 읽었습니다', 'err');
-    return;
+    playErr(); $('#retScanHint').textContent = '바코드를 잘못 읽었습니다: ' + (dec.serial || raw);
+    toast('바코드를 잘못 읽었습니다', 'err'); return;
   }
   try {
     const res = await rpc('fc_return_scan', { p_serial_no: dec.serial });
-    state.retCard = res;
-    renderSerialCard(res);
-    playOk();
-    await loadReturnQueue();
+    state.retCard = res; renderSerialCard(res); playOk(); await loadReturnQueue();
   } catch (err) { playErr(); toast(err.message, 'err', 3600); }
 }
-
 function renderSerialCard(res) {
   const wrap = $('#serialCard');
   wrap.hidden = false;
-  const s = res.serial;
-  const q = res.queue;
+  const s = res.serial; const q = res.queue;
   const actions = [];
   if (s.status === 'SHIPPED' && !q) actions.push('<button class="btn primary" type="button" data-ret-arrive-manual="' + esc(s.serial_no) + '">수동 반품 접수</button>');
   if (q && q.status === 'OPEN') actions.push('<button class="btn primary" type="button" data-ret-arrive="' + q.id + '" data-ret-serial="' + esc(s.serial_no) + '">반품 입고</button>');
@@ -1806,29 +2005,21 @@ function renderSerialCard(res) {
   wrap.innerHTML = '<div class="panel panel-pad">' +
     '<div class="panel-head"><h2 class="panel-title mono">' + esc(s.serial_no) + ' <span class="badge ' + (SERIAL_STATUS_CLS[s.status] || 'gray') + '">' + esc(SERIAL_STATUS_KO[s.status] || s.status) + '</span></h2>' +
       '<span class="dim small">' + esc(s.origin) + ' · 출고 ' + (s.ship_count || 0) + '회</span></div>' +
-    '<div class="serial-card-grid">' +
-      '<div>' +
-        '<div class="kv">' +
-          '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + (s.option_name ? ' / ' + esc(s.option_name) : '') + '</b></div>' +
-          '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
-          '<div><span>입고일</span><b>' + esc(kstDateTime(s.received_at)) + '</b></div>' +
-          '<div><span>라벨 인쇄 / 부착</span><b>' + (s.label_printed_at ? kstDateTime(s.label_printed_at) : '미인쇄') + ' / ' + (s.label_attached_at ? kstDateTime(s.label_attached_at) : '미부착') + '</b></div>' +
-          '<div><span>최근 출고</span><b>' + (s.last_order_id ? esc(s.last_order_id) + ' · 송장 ' + esc(s.last_tracking_no || '-') + ' · ' + esc(kstDateTime(s.shipped_at)) : '출고 이력 없음') + '</b></div>' +
-          '<div><span>반품 도착</span><b>' + (s.returned_at ? esc(kstDateTime(s.returned_at)) : '-') + '</b></div>' +
-        '</div>' +
-        '<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">' + actions.join('') + '</div>' +
-        (q ? '<div class="scan-side-box" style="margin-top:10px"><b>반품 큐 #' + q.id + '</b> <span class="badge warn">' + esc(q.status) + '</span>' +
-          '<div class="dim small">' + esc(q.product_name || '') + ' · 주문 ' + esc(q.order_id || '-') + ' · claim ' + esc(q.claim_code || '-') + ' · ' + esc(q.quantity || q.qty || 1) + '개 · ' + esc(kstDateTime(q.detected_at)) + '</div></div>' : '') +
-      '</div>' +
-      '<div><b>전체 타임라인</b><div class="timeline" style="margin-top:8px">' + timeline + '</div></div>' +
-    '</div>' +
-  '</div>';
-  // 이벤트 위임
+    '<div class="serial-card-grid"><div><div class="kv">' +
+      '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + (s.option_name ? ' / ' + esc(s.option_name) : '') + '</b></div>' +
+      '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
+      '<div><span>입고일</span><b>' + esc(kstDateTime(s.received_at)) + '</b></div>' +
+      '<div><span>라벨 인쇄 / 부착</span><b>' + (s.label_printed_at ? kstDateTime(s.label_printed_at) : '미인쇄') + ' / ' + (s.label_attached_at ? kstDateTime(s.label_attached_at) : '미부착') + '</b></div>' +
+      '<div><span>최근 출고</span><b>' + (s.last_order_id ? esc(s.last_order_id) + ' · 송장 ' + esc(s.last_tracking_no || '-') + ' · ' + esc(kstDateTime(s.shipped_at)) : '출고 이력 없음') + '</b></div>' +
+      '<div><span>반품 도착</span><b>' + (s.returned_at ? esc(kstDateTime(s.returned_at)) : '-') + '</b></div>' +
+    '</div><div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">' + actions.join('') + '</div>' +
+    (q ? '<div class="scan-side-box" style="margin-top:10px"><b>반품 큐 #' + q.id + '</b> <span class="badge warn">' + esc(q.status) + '</span>' +
+      '<div class="dim small">' + esc(q.product_name || '') + ' · 주문 ' + esc(q.order_id || '-') + ' · claim ' + esc(q.claim_code || '-') + ' · ' + esc(q.quantity || q.qty || 1) + '개 · ' + esc(kstDateTime(q.detected_at)) + '</div></div>' : '') +
+    '</div><div><b>전체 타임라인</b><div class="timeline" style="margin-top:8px">' + timeline + '</div></div></div></div>';
   wrap.querySelectorAll('[data-ret-arrive]').forEach((b) => b.addEventListener('click', () => doReturnArrive(Number(b.dataset.retArrive), b.dataset.retSerial)));
   wrap.querySelectorAll('[data-ret-arrive-manual]').forEach((b) => b.addEventListener('click', () => doReturnArrive(null, b.dataset.retArriveManual)));
   wrap.querySelectorAll('[data-ret-inspect]').forEach((b) => b.addEventListener('click', () => doReturnInspect(Number(b.dataset.retInspect), b.dataset.action)));
 }
-
 async function doReturnArrive(queueId, serialNo) {
   try {
     const res = await rpc('fc_return_arrive', { p_queue_id: queueId, p_serial_no: serialNo });
@@ -1836,7 +2027,6 @@ async function doReturnArrive(queueId, serialNo) {
     await lookupSerial(res.serial_no);
   } catch (err) { toast(err.message, 'err', 3800); }
 }
-
 async function doReturnInspect(queueId, action) {
   let note = '';
   if (action === 'DISCARD') {
@@ -1850,12 +2040,10 @@ async function doReturnInspect(queueId, action) {
     await lookupSerial(res.serial_no);
   } catch (err) { toast(err.message, 'err', 3800); }
 }
-
 async function loadReturnQueue() {
   const { data } = await sb.from('fc_return_queue').select('*').in('status', ['OPEN', 'RETURN_RECEIVED']).order('detected_at', { ascending: false }).limit(100);
   const rows = data || [];
-  const wrap = $('#returnQueue');
-  const info = $('#retQueueInfo');
+  const wrap = $('#returnQueue'); const info = $('#retQueueInfo');
   if (info) info.textContent = '대기 ' + rows.length + '건';
   if (!wrap) return;
   if (!rows.length) { wrap.innerHTML = '<div class="dim small">반품 대기 항목이 없습니다. [반품 동기화]를 눌러 카페24 클레임을 다시 읽어올 수 있습니다.</div>'; return; }
@@ -1873,7 +2061,6 @@ async function loadReturnQueue() {
   wrap.querySelectorAll('[data-rq-arrive]').forEach((b) => b.addEventListener('click', () => doReturnArrive(Number(b.dataset.rqArrive), b.dataset.rqSerial)));
   wrap.querySelectorAll('[data-rq-inspect]').forEach((b) => b.addEventListener('click', () => doReturnInspect(Number(b.dataset.rqInspect), b.dataset.action)));
 }
-
 async function syncReturns() {
   try {
     toast('반품 클레임 동기화 중…', '', 1200);
@@ -1884,11 +2071,10 @@ async function syncReturns() {
 }
 
 /* =====================================================================
-   입출고 내역
+   7. 입출고 내역
    ===================================================================== */
 function kstDayStartIso(dateStr) { return dateStr ? dateStr + 'T00:00:00+09:00' : null; }
 function kstDayEndIso(dateStr) { return dateStr ? dateStr + 'T23:59:59.999+09:00' : null; }
-
 async function loadLogs() {
   state.loaded.logs = true;
   const from = $('#logFrom'), to = $('#logTo');
@@ -1901,7 +2087,6 @@ async function loadLogs() {
   state.logs.page = 1;
   await Promise.all([loadLogRows(), loadLogSummary()]);
 }
-
 function logQueryBase() {
   const l = state.logs;
   return (q) => {
@@ -1916,23 +2101,17 @@ function logQueryBase() {
     return x;
   };
 }
-
 async function loadLogRows() {
-  const pageSize = 100;
-  const page = state.logs.page;
-  const base = logQueryBase();
+  const pageSize = 100; const page = state.logs.page; const base = logQueryBase();
   let q = sb.from('fc_serial_events').select('*', { count: 'exact' });
   q = base(q);
   const { data, error, count } = await q.order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1);
   if (error) throw new Error(error.message);
-  state.logs.rows = data || [];
-  state.logs.total = count || 0;
+  state.logs.rows = data || []; state.logs.total = count || 0;
   renderLogs();
 }
-
 async function loadLogSummary() {
-  const start = kstDayStartIso(todayKst());
-  const end = kstDayEndIso(todayKst());
+  const start = kstDayStartIso(todayKst()); const end = kstDayEndIso(todayKst());
   const countHead = async (types) => {
     const { count } = await sb.from('fc_serial_events').select('id', { count: 'exact', head: true })
       .gte('created_at', start).lte('created_at', end).in('event_type', types);
@@ -1944,11 +2123,8 @@ async function loadLogSummary() {
     ]);
     const cell = (label, val, cls) => '<div class="stat ' + (cls || '') + '"><b>' + fmtNum(val) + '</b><span>' + label + '</span></div>';
     $('#logStats').innerHTML = cell('오늘 입고·발행', inb) + cell('오늘 출고 확정', outb, 'ok') + cell('오늘 반품 도착', ret, 'warn') + cell('오늘 폐기', disc, 'err');
-  } catch (e) {
-    $('#logStats').innerHTML = '';
-  }
+  } catch (e) { $('#logStats').innerHTML = ''; }
 }
-
 function renderLogs() {
   const tbl = $('#logTable');
   if (!tbl) return;
@@ -1958,8 +2134,7 @@ function renderLogs() {
       const gcls = e.event_type === 'SHIPPED' ? 'ok' : e.event_type.startsWith('RETURN') ? 'warn' : e.event_type.includes('DISCARD') || e.event_type === 'DISCARDED' ? 'err' : e.event_type.startsWith('LABEL') ? 'gray' : 'blue';
       return '<tr><td class="mono small">' + esc(kstDateTime(e.created_at)) + '</td>' +
         '<td><span class="badge ' + gcls + '">' + esc(EVENT_LABELS[e.event_type] || e.event_type) + '</span></td>' +
-        '<td class="mono">' + esc(e.serial_no) + '</td>' +
-        '<td class="small">' + esc(itemName((state.stockMap.get(e.serial_no) || {}).sku || '')) + '</td>' +
+        '<td class="mono">' + esc(e.serial_no) + '</td><td class="small">' + esc(itemName((state.itemMap.get(e.serial_no) || {}).sku || '')) + '</td>' +
         '<td class="mono small">' + [e.order_id, e.tracking_no].filter(Boolean).map(esc).join('<br>') + '</td>' +
         '<td class="small">' + esc(e.actor || '') + '</td><td class="small">' + esc(e.note || '') + '</td></tr>';
     }).join('') : '<tr><td colspan="7" class="dim">조건에 맞는 내역이 없습니다.</td></tr>') + '</tbody>';
@@ -1967,22 +2142,19 @@ function renderLogs() {
   const pages = Math.max(1, Math.ceil(state.logs.total / 100));
   renderPager($('#logPager'), state.logs.page, pages, async (p) => { state.logs.page = p; await loadLogRows(); });
 }
-
 async function downloadLogsCsv() {
   try {
     const base = logQueryBase();
-    let q = sb.from('fc_serial_events').select('*');
-    q = base(q);
+    let q = sb.from('fc_serial_events').select('*'); q = base(q);
     const { data, error } = await q.order('created_at', { ascending: false }).limit(3000);
     if (error) throw new Error(error.message);
     const rows = data || [];
-    const head = ['created_at', 'event_type', 'serial_no', 'sku', 'order_id', 'tracking_no', 'actor', 'note'];
+    const head = ['created_at', 'event_type', 'serial_no', 'order_id', 'tracking_no', 'actor', 'note'];
     const csvCell = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-    const lines = [head.join(',')].concat(rows.map((e) => head.map((h) => csvCell(h === 'sku' ? ((state.items.find((i) => i.sku === e.sku) || {}).sku || '') : e[h])).join(',')));
+    const lines = [head.join(',')].concat(rows.map((e) => head.map((h) => csvCell(e[h])).join(',')));
     const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
+    const a = document.createElement('a'); a.href = url;
     a.download = 'fixcon_입출고내역_' + state.logs.from + '_' + state.logs.to + '.csv';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
@@ -1991,7 +2163,7 @@ async function downloadLogsCsv() {
 }
 
 /* =====================================================================
-   계정 · 권한
+   8. 설정 · 계정/권한
    ===================================================================== */
 const PERM_TITLE = { is_admin: '관리자', can_outbound: '출고 검수', can_inbound: '입고 처리', can_print_label: '라벨 출력', can_adjust_stock: '재고 수정', can_manage_products: '상품 관리', is_active: '활성' };
 
@@ -1999,15 +2171,11 @@ async function loadAccounts() {
   state.loaded.accounts = true;
   await refreshAccounts();
 }
-
 async function refreshAccounts() {
-  try {
-    const res = await rpc('wms_admin_list_users', {});
-    state.accounts = res.users || [];
-  } catch (err) { toast(err.message, 'err'); state.accounts = []; }
+  try { const res = await rpc('wms_admin_list_users', {}); state.accounts = res.users || []; }
+  catch (err) { toast(err.message, 'err'); state.accounts = []; }
   renderAccounts();
 }
-
 function renderAccounts() {
   const tbl = $('#accountsTable');
   if (!tbl) return;
@@ -2025,13 +2193,9 @@ function renderAccounts() {
       try {
         const { error } = await sb.from('user_permissions').update({ [perm]: el.checked }).eq('user_id', uid);
         if (error) throw new Error(error.message);
-        const u = state.accounts.find((x) => x.user_id === uid);
-        if (u) u[perm] = el.checked;
+        const u = state.accounts.find((x) => x.user_id === uid); if (u) u[perm] = el.checked;
         toast(PERM_TITLE[perm] + ' ' + (el.checked ? '켜짐' : '꺼짐') + ' 저장', 'ok', 1400);
-      } catch (err) {
-        el.checked = !el.checked;
-        toast(err.message || '저장하지 못했습니다', 'err', 3600);
-      }
+      } catch (err) { el.checked = !el.checked; toast(err.message || '저장하지 못했습니다', 'err', 3600); }
     });
   });
   tbl.querySelectorAll('[data-set-pass]').forEach((btn) => {
@@ -2040,15 +2204,11 @@ function renderAccounts() {
         title: '비밀번호 지정', sub: btn.dataset.email,
         fields: [{ name: 'password', label: '새 비밀번호 (6자 이상)', type: 'password', value: '', span2: true }],
         submitText: '지정',
-        onSubmit: async (v) => {
-          await rpc('wms_admin_set_password', { p_user_id: btn.dataset.setPass, p_password: v.password });
-          toast('비밀번호를 지정했습니다', 'ok');
-        }
+        onSubmit: async (v) => { await rpc('wms_admin_set_password', { p_user_id: btn.dataset.setPass, p_password: v.password }); toast('비밀번호를 지정했습니다', 'ok'); }
       });
     });
   });
 }
-
 function openUserNewModal() {
   formModal({
     title: '직원 추가', sub: '이메일과 초기 비밀번호를 만들고 권한을 고릅니다.',
@@ -2072,22 +2232,19 @@ function openUserNewModal() {
         p_can_print_label: !!v.can_print_label, p_can_adjust_stock: !!v.can_adjust_stock,
         p_can_manage_products: !!v.can_manage_products, p_is_active: !!v.is_active
       });
-      toast('직원 계정을 추가했습니다', 'ok');
-      await refreshAccounts();
+      toast('직원 계정을 추가했습니다', 'ok'); await refreshAccounts();
     }
   });
 }
 
-/* =====================================================================
-   설정
-   ===================================================================== */
 async function loadSettings() {
   state.loaded.settings = true;
+  $('#setOrderAlert').checked = !!device.orderAlert;
   $('#setSound').checked = !!device.sound;
   $('#setVolume').value = String(device.volume);
   $('#setAutoFocus').checked = !!device.autoFocus;
   $('#setVibe').checked = !!device.vibe;
-  $('#setAutoNext').checked = !!device.autoNext;
+  updateAlertButton();
   const p = state.perms || {};
   $('#myRoleInfo').textContent = p.is_admin ? '관리자' : (PERMISSION_KEYS.filter((k) => p[k]).map((k) => PERMISSION_LABELS[k]).join(' · ') || '권한 없음');
   $('#myAccount').innerHTML = '<div><span>이름</span><b>' + esc(p.display_name || '-') + '</b></div>' +
@@ -2098,6 +2255,7 @@ async function loadSettings() {
     '<div><span>모드</span><b id="modeInfo">' + (state.health ? (state.health.dry_run ? '안전 모드(DRY_RUN)' : '실운영') : '확인 중') + '</b></div>' +
     '<div><span>연동 서버</span><b class="mono">' + esc(CFG.syncUrl || '') + '</b></div>';
   await refreshHealth();
+  if (can('is_admin')) loadAccounts().catch(() => {});
 }
 
 async function refreshHealth() {
@@ -2113,18 +2271,17 @@ async function refreshHealth() {
     const di = $('#dataInfo');
     if (di) {
       const lp = h.last_poll;
+      const rc = lp && lp.result && lp.result.recheck;
       di.innerHTML = '<div><span>워커</span><b class="small">' + esc((h.workers_started || []).join(', ') || '없음') + '</b></div>' +
         '<div><span>드라이런</span><b>DRY_RUN ' + (h.dry_run ? '켜짐' : '꺼짐') + ' · 발송처리 ' + (h.dispatch && h.dispatch.dry_run ? 'DRY_RUN' : '실발송') + ' · 재고push ' + (h.fc_stock_push && h.fc_stock_push.dry_run ? 'DRY_RUN' : '실PUT') + '</b></div>' +
         '<div><span>마지막 주문 폴링</span><b>' + (lp ? esc(kstDateTime(lp.at)) + ' · 적용 ' + esc((lp.result && lp.result.applied) || 0) + '건' : '아직 없음') + '</b></div>' +
+        '<div><span>활성 주문 재확인(자동 마감)</span><b class="small">' + (rc ? esc(JSON.stringify(rc)) : '-') + '</b></div>' +
         '<div><span>재고 outbox</span><b class="small">' + esc(JSON.stringify((h.outbox && h.outbox.summary) || {})) + '</b></div>' +
-        '<div><span>발송처리 큐</span><b class="small">' + esc(JSON.stringify((h.dispatch && h.dispatch.queue) || {})) + '</b></div>' +
-        '<div><span>자동 배송완료</span><b>' + (h.cafe24_auto_delivered && h.cafe24_auto_delivered.enabled ? '켜짐' : '꺼짐') + ' · ' + (h.cafe24_auto_delivered && h.cafe24_auto_delivered.dry_run ? 'DRY_RUN' : '실PUT') + '</b></div>';
+        '<div><span>발송처리 큐</span><b class="small">' + esc(JSON.stringify((h.dispatch && h.dispatch.queue) || {})) + '</b></div>';
     }
   } catch (err) {
-    $('#connChip').textContent = '서버 연결 안 됨';
-    $('#connChip').className = 'conn-chip off';
-    $('#connChip2').textContent = '서버 연결 안 됨';
-    $('#connChip2').className = 'conn-chip off';
+    $('#connChip').textContent = '서버 연결 안 됨'; $('#connChip').className = 'conn-chip off';
+    $('#connChip2').textContent = '서버 연결 안 됨'; $('#connChip2').className = 'conn-chip off';
   }
 }
 
@@ -2132,30 +2289,21 @@ async function refreshHealth() {
    사용 가이드 · 인터랙티브 스포트라이트 투어
    ===================================================================== */
 const TOUR_HOOKS = {
+  labelsTabOpen: () => { if (state.inboundSubtab !== 'labels') setInboundSubtab('labels'); },
+  labelsTabClose: () => { if (state.view === 'inbound' && state.inboundSubtab !== 'in') setInboundSubtab('in'); },
   labelPreviewOpen: () => {
-    if (!document.querySelector('#labelView')) {
-      openLabelPreview();
-      tour.previewOpened = true;
-    }
+    if (!document.querySelector('#labelView')) { openLabelPreview(); tour.previewOpened = true; }
   },
   labelPreviewClose: () => {
-    if (tour.previewOpened) {
-      tour.previewOpened = false;
-      try { printer.close(); } catch (e) {}
-    }
+    if (tour.previewOpened) { tour.previewOpened = false; try { printer.close(); } catch (e) {} }
   }
 };
-
 const tour = {
   active: false, index: 0, step: null, lastStep: null, targetEl: null,
   root: null, spot: null, bubble: null, pointer: null, observer: null,
   previewOpened: false, token: 0, raf: 0, guardsBound: false, noAnimTimer: 0
 };
-
-function tourNextFrame() {
-  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-}
-
+function tourNextFrame() { return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))); }
 function tourVisibleTarget(step) {
   const list = (step && step.targets) || [];
   for (const sel of list) {
@@ -2169,66 +2317,38 @@ function tourVisibleTarget(step) {
   }
   return null;
 }
-
 function ensureTourRoot() {
   if (tour.root) return tour.root;
   const root = document.createElement('div');
-  root.id = 'tourRoot';
-  root.className = 'tour-root';
-  root.hidden = true;
+  root.id = 'tourRoot'; root.className = 'tour-root'; root.hidden = true;
   root.innerHTML =
     '<div class="tour-spot" id="tourSpot" aria-hidden="true"></div>' +
     '<div class="tour-bubble" id="tourBubble" role="dialog" aria-modal="true" aria-labelledby="tourTitle">' +
       '<div class="tour-pointer" id="tourPointer" aria-hidden="true"><span>여기 눌러 보세요</span></div>' +
       '<div class="tour-top"><span class="tour-stepno" id="tourStepNo"></span><span class="tour-dots" id="tourDots"></span></div>' +
-      '<div class="tour-title" id="tourTitle"></div>' +
-      '<div class="tour-text" id="tourText"></div>' +
-      '<div class="tour-foot">' +
-        '<label class="tour-never"><input type="checkbox" id="tourNever" /> 다시 보지 않기</label>' +
-        '<div class="tour-actions">' +
-          '<button class="btn small ghost" type="button" id="tourPrev">이전</button>' +
-          '<button class="btn small primary" type="button" id="tourNext">다음</button>' +
-          '<button class="btn small ghost" type="button" id="tourEnd">투어 끝내기</button>' +
-        '</div>' +
-      '</div>' +
-    '</div>';
+      '<div class="tour-title" id="tourTitle"></div><div class="tour-text" id="tourText"></div>' +
+      '<div class="tour-foot"><label class="tour-never"><input type="checkbox" id="tourNever" /> 다시 보지 않기</label>' +
+        '<div class="tour-actions"><button class="btn small ghost" type="button" id="tourPrev">이전</button>' +
+        '<button class="btn small primary" type="button" id="tourNext">다음</button>' +
+        '<button class="btn small ghost" type="button" id="tourEnd">투어 끝내기</button></div></div></div>';
   document.body.appendChild(root);
-  tour.root = root;
-  tour.spot = root.querySelector('#tourSpot');
-  tour.bubble = root.querySelector('#tourBubble');
-  tour.pointer = root.querySelector('#tourPointer');
+  tour.root = root; tour.spot = root.querySelector('#tourSpot'); tour.bubble = root.querySelector('#tourBubble'); tour.pointer = root.querySelector('#tourPointer');
   root.querySelector('#tourPrev').addEventListener('click', () => { if (tour.index > 0) tourGo(tour.index - 1); });
-  root.querySelector('#tourNext').addEventListener('click', () => {
-    if (tour.index >= TOUR_STEPS.length - 1) tourEnd(); else tourGo(tour.index + 1);
-  });
+  root.querySelector('#tourNext').addEventListener('click', () => { if (tour.index >= TOUR_STEPS.length - 1) tourEnd(); else tourGo(tour.index + 1); });
   root.querySelector('#tourEnd').addEventListener('click', tourEnd);
-  root.querySelector('#tourNever').addEventListener('change', (e) => {
-    const uid = state.user && state.user.id;
-    if (e.target.checked) markGuideSeen(uid); else resetGuideSeen(uid);
-  });
+  root.querySelector('#tourNever').addEventListener('change', (e) => { const uid = state.user && state.user.id; if (e.target.checked) markGuideSeen(uid); else resetGuideSeen(uid); });
   return root;
 }
-
 function onTourClick(e) {
   if (!tour.active) return;
   if (tour.bubble && tour.bubble.contains(e.target)) return;
-  e.preventDefault();
-  e.stopPropagation();
-  e.stopImmediatePropagation();
+  e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
   if (!tour.targetEl) return;
   const r = tour.targetEl.getBoundingClientRect();
   const inside = e.clientX >= r.left - 6 && e.clientX <= r.right + 6 && e.clientY >= r.top - 6 && e.clientY <= r.bottom + 6;
-  if (inside || tour.targetEl.contains(e.target)) {
-    if (tour.index >= TOUR_STEPS.length - 1) tourEnd(); else tourGo(tour.index + 1);
-  }
+  if (inside || tour.targetEl.contains(e.target)) { if (tour.index >= TOUR_STEPS.length - 1) tourEnd(); else tourGo(tour.index + 1); }
 }
-function onTourMouseDown(e) {
-  if (!tour.active) return;
-  if (tour.bubble && tour.bubble.contains(e.target)) return;
-  e.preventDefault();
-  e.stopPropagation();
-  e.stopImmediatePropagation();
-}
+function onTourMouseDown(e) { if (!tour.active) return; if (tour.bubble && tour.bubble.contains(e.target)) return; e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); }
 function onTourKey(e) {
   if (!tour.active) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); tourEnd(); return; }
@@ -2238,139 +2358,81 @@ function onTourKey(e) {
   if (!inBubble && e.key === 'ArrowLeft') { e.preventDefault(); if (tour.index > 0) tourGo(tour.index - 1); }
 }
 function onTourResize() { scheduleTourLayout(false); }
-
 function bindTourGuards(add) {
   if (!!add === tour.guardsBound) return;
   tour.guardsBound = !!add;
   if (add) {
-    window.addEventListener('click', onTourClick, true);
-    window.addEventListener('mousedown', onTourMouseDown, true);
-    window.addEventListener('keydown', onTourKey, true);
-    window.addEventListener('resize', onTourResize);
-    window.addEventListener('scroll', onTourResize, true);
+    window.addEventListener('click', onTourClick, true); window.addEventListener('mousedown', onTourMouseDown, true);
+    window.addEventListener('keydown', onTourKey, true); window.addEventListener('resize', onTourResize); window.addEventListener('scroll', onTourResize, true);
   } else {
-    window.removeEventListener('click', onTourClick, true);
-    window.removeEventListener('mousedown', onTourMouseDown, true);
-    window.removeEventListener('keydown', onTourKey, true);
-    window.removeEventListener('resize', onTourResize);
-    window.removeEventListener('scroll', onTourResize, true);
+    window.removeEventListener('click', onTourClick, true); window.removeEventListener('mousedown', onTourMouseDown, true);
+    window.removeEventListener('keydown', onTourKey, true); window.removeEventListener('resize', onTourResize); window.removeEventListener('scroll', onTourResize, true);
   }
 }
-
-function scheduleTourLayout(animate) {
-  if (!tour.active) return;
-  cancelAnimationFrame(tour.raf);
-  tour.raf = requestAnimationFrame(() => { layoutTour(!!animate); });
-}
-
+function scheduleTourLayout(animate) { if (!tour.active) return; cancelAnimationFrame(tour.raf); tour.raf = requestAnimationFrame(() => { layoutTour(!!animate); }); }
 function layoutTour(animate) {
   if (!tour.active || !tour.targetEl || !tour.bubble || !tour.spot) return;
-  if (!animate) {
-    tour.root.classList.add('no-anim');
-    clearTimeout(tour.noAnimTimer);
-    tour.noAnimTimer = setTimeout(() => { if (tour.root) tour.root.classList.remove('no-anim'); }, 80);
-  } else {
-    clearTimeout(tour.noAnimTimer);
-    tour.root.classList.remove('no-anim');
-  }
+  if (!animate) { tour.root.classList.add('no-anim'); clearTimeout(tour.noAnimTimer); tour.noAnimTimer = setTimeout(() => { if (tour.root) tour.root.classList.remove('no-anim'); }, 80); }
+  else { clearTimeout(tour.noAnimTimer); tour.root.classList.remove('no-anim'); }
   const vw = window.innerWidth, vh = window.innerHeight;
-  const r = tour.targetEl.getBoundingClientRect();
-  const pad = 6;
-  const sl = Math.max(0, Math.min(vw - 1, r.left - pad));
-  const st = Math.max(0, Math.min(vh - 1, r.top - pad));
-  const sr = Math.max(sl + 1, Math.min(vw, r.right + pad));
-  const sb = Math.max(st + 1, Math.min(vh, r.bottom + pad));
+  const r = tour.targetEl.getBoundingClientRect(); const pad = 6;
+  const sl = Math.max(0, Math.min(vw - 1, r.left - pad)); const st = Math.max(0, Math.min(vh - 1, r.top - pad));
+  const sr = Math.max(sl + 1, Math.min(vw, r.right + pad)); const sb = Math.max(st + 1, Math.min(vh, r.bottom + pad));
   const sw = sr - sl, sh = sb - st;
-  tour.spot.style.left = sl + 'px';
-  tour.spot.style.top = st + 'px';
-  tour.spot.style.width = sw + 'px';
-  tour.spot.style.height = sh + 'px';
+  tour.spot.style.left = sl + 'px'; tour.spot.style.top = st + 'px'; tour.spot.style.width = sw + 'px'; tour.spot.style.height = sh + 'px';
   const anchor = { left: sl, top: st, right: sr, bottom: sb, width: sw, height: sh };
   const bw = tour.bubble.offsetWidth, bh = tour.bubble.offsetHeight;
   const lay = computeTourLayout(anchor, { width: bw, height: bh }, { width: vw, height: vh }, { gap: 22, margin: 10 });
-  tour.bubble.style.left = lay.left + 'px';
-  tour.bubble.style.top = lay.top + 'px';
-  tour.bubble.dataset.place = lay.placement;
-  tour.pointer.dataset.side = lay.pointerSide;
-  tour.pointer.style.display = lay.pointerSide === 'hidden' ? 'none' : '';
-  if (lay.pointerSide === 'top' || lay.pointerSide === 'bottom') {
-    tour.pointer.style.left = lay.pointerOffset + 'px';
-    tour.pointer.style.top = '';
-  } else if (lay.pointerSide === 'left' || lay.pointerSide === 'right') {
-    tour.pointer.style.top = lay.pointerOffset + 'px';
-    tour.pointer.style.left = '';
-  }
+  tour.bubble.style.left = lay.left + 'px'; tour.bubble.style.top = lay.top + 'px'; tour.bubble.dataset.place = lay.placement;
+  tour.pointer.dataset.side = lay.pointerSide; tour.pointer.style.display = lay.pointerSide === 'hidden' ? 'none' : '';
+  if (lay.pointerSide === 'top' || lay.pointerSide === 'bottom') { tour.pointer.style.left = lay.pointerOffset + 'px'; tour.pointer.style.top = ''; }
+  else if (lay.pointerSide === 'left' || lay.pointerSide === 'right') { tour.pointer.style.top = lay.pointerOffset + 'px'; tour.pointer.style.left = ''; }
   tour.root.dataset.step = (tour.step && tour.step.id) || '';
 }
-
 function renderTourBubble(step, idx) {
   const total = TOUR_STEPS.length;
   $('#tourStepNo').textContent = 'STEP ' + (idx + 1) + ' / ' + total;
   $('#tourDots').innerHTML = TOUR_STEPS.map((_, i) => '<i class="' + (i === idx ? 'on' : '') + '"></i>').join('');
-  $('#tourTitle').textContent = step.title || '';
-  $('#tourText').textContent = step.text || '';
-  const ptr = tour.pointer && tour.pointer.querySelector('span');
-  if (ptr) ptr.textContent = step.pointer || '여기 눌러 보세요';
-  $('#tourPrev').disabled = idx === 0;
-  $('#tourNext').textContent = idx === total - 1 ? '투어 완료' : '다음';
-  tour.bubble.classList.remove('pop');
-  void tour.bubble.offsetWidth;
-  tour.bubble.classList.add('pop');
+  $('#tourTitle').textContent = step.title || ''; $('#tourText').textContent = step.text || '';
+  const ptr = tour.pointer && tour.pointer.querySelector('span'); if (ptr) ptr.textContent = step.pointer || '여기 눌러 보세요';
+  $('#tourPrev').disabled = idx === 0; $('#tourNext').textContent = idx === total - 1 ? '투어 완료' : '다음';
+  tour.bubble.classList.remove('pop'); void tour.bubble.offsetWidth; tour.bubble.classList.add('pop');
   const dim = Number(step.dim) > 0 ? Number(step.dim) : 0.68;
   tour.root.style.setProperty('--tour-dim', String(dim));
   tour.root.dataset.step = '';
 }
-
 function tourObserveTarget(el) {
   if (typeof ResizeObserver === 'undefined') return;
   if (tour.observer) tour.observer.disconnect();
   tour.observer = new ResizeObserver(() => scheduleTourLayout(false));
   try { tour.observer.observe(el); } catch (e) {}
 }
-
 function scrollTourTarget(el, block) {
   return new Promise((resolve) => {
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     try { el.scrollIntoView({ block: block || 'center', inline: 'nearest', behavior: reduce ? 'auto' : 'smooth' }); }
     catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
-    const t0 = performance.now();
-    let lastKey = null, stable = 0;
+    const t0 = performance.now(); let lastKey = null, stable = 0;
     const tick = () => {
       if (!tour.active || !tour.targetEl) { resolve(); return; }
       scheduleTourLayout(false);
-      const r = el.getBoundingClientRect();
-      const key = Math.round(r.top) + ',' + Math.round(r.bottom) + ',' + Math.round(r.left);
-      if (key === lastKey) stable += 1; else stable = 0;
-      lastKey = key;
-      if (stable >= 3 || performance.now() - t0 > 700) resolve();
-      else requestAnimationFrame(tick);
+      const r = el.getBoundingClientRect(); const key = Math.round(r.top) + ',' + Math.round(r.bottom) + ',' + Math.round(r.left);
+      if (key === lastKey) stable += 1; else stable = 0; lastKey = key;
+      if (stable >= 3 || performance.now() - t0 > 700) resolve(); else requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
 }
-
-async function runTourHook(name) {
-  const fn = TOUR_HOOKS[name];
-  if (!fn) return;
-  try { await fn(); } catch (e) { console.warn('tour hook failed:', name, e); }
-}
-
+async function runTourHook(name) { const fn = TOUR_HOOKS[name]; if (!fn) return; try { await fn(); } catch (e) { console.warn('tour hook failed:', name, e); } }
 async function startTour() {
   if (modalStack.length) modalStack.slice().forEach((m) => { try { m.close(); } catch (e) {} });
   closeMobileMenu();
   if ($('#labelView')) { try { printer.close(); } catch (e) {} }
-  ensureTourRoot();
-  tour.active = true;
-  tour.index = 0; tour.step = null; tour.lastStep = null; tour.targetEl = null;
-  tour.previewOpened = false;
-  tour.root.hidden = false;
-  document.body.classList.add('tour-open');
-  const never = $('#tourNever');
-  if (never) never.checked = hasSeenGuide(state.user && state.user.id);
-  bindTourGuards(true);
-  await tourGo(0);
+  ensureTourRoot(); tour.active = true; tour.index = 0; tour.step = null; tour.lastStep = null; tour.targetEl = null; tour.previewOpened = false;
+  tour.root.hidden = false; document.body.classList.add('tour-open');
+  const never = $('#tourNever'); if (never) never.checked = hasSeenGuide(state.user && state.user.id);
+  bindTourGuards(true); await tourGo(0);
 }
-
 function tourEnd() {
   if (!tour.active) return;
   tour.token += 1;
@@ -2379,15 +2441,12 @@ function tourEnd() {
   if (leaveHook) runTourHook(leaveHook);
   if (tour.previewOpened) { tour.previewOpened = false; try { printer.close(); } catch (e) {} }
   if (tour.observer) { tour.observer.disconnect(); tour.observer = null; }
-  bindTourGuards(false);
-  cancelAnimationFrame(tour.raf);
+  bindTourGuards(false); cancelAnimationFrame(tour.raf);
   if (tour.root) tour.root.hidden = true;
   document.body.classList.remove('tour-open');
   tour.targetEl = null; tour.step = null; tour.lastStep = null;
-  const never = $('#tourNever');
-  if (never && never.checked) markGuideSeen(state.user && state.user.id);
+  const never = $('#tourNever'); if (never && never.checked) markGuideSeen(state.user && state.user.id);
 }
-
 async function tourGo(index) {
   if (!tour.active) return;
   const total = TOUR_STEPS.length;
@@ -2398,23 +2457,21 @@ async function tourGo(index) {
   for (let guard = 0; guard <= total; guard++) {
     if (token !== tour.token || !tour.active) return;
     const step = TOUR_STEPS[idx];
-    if (step.before) await runTourHook(step.before);
-    if (token !== tour.token || !tour.active) return;
     if (step.view && state.view !== step.view) {
       await switchView(step.view);
       if (token !== tour.token || !tour.active) return;
       await tourNextFrame();
     }
+    if (step.before) await runTourHook(step.before);
+    if (token !== tour.token || !tour.active) return;
     const el = tourVisibleTarget(step);
     if (!el) {
       if (step.after) await runTourHook(step.after);
       if (idx >= total - 1) { tourEnd(); return; }
-      idx += 1;
-      continue;
+      idx += 1; continue;
     }
     tour.index = idx; tour.step = step; tour.lastStep = step; tour.targetEl = el;
-    renderTourBubble(step, idx);
-    tourObserveTarget(el);
+    renderTourBubble(step, idx); tourObserveTarget(el);
     await scrollTourTarget(el, step.scrollBlock);
     if (token !== tour.token || !tour.active) return;
     layoutTour(true);
@@ -2423,14 +2480,12 @@ async function tourGo(index) {
   }
   tourEnd();
 }
-
 function showGuide(initial) {
   let cur = initial || 'start';
   if (!GUIDE_SECTIONS.some((s) => s.id === cur)) cur = GUIDE_SECTIONS[0].id;
   const body = '<div class="guide-tour-cta">' +
-      '<button class="btn primary" type="button" id="btnGuideTour">🎯 화면 짚어주는 투어 다시 시작</button>' +
-      '<span class="dim small">실제 화면 위의 버튼·도면을 하나씩 짚어 주며 안내합니다. 투어 중에는 실제로 기록되지 않습니다.</span>' +
-    '</div>' +
+      '<button class="btn primary" type="button" id="btnGuideTour">화면 짚어주는 투어 다시 시작</button>' +
+      '<span class="dim small">실제 화면 위의 버튼·도면을 하나씩 짚어 주며 안내합니다. 투어 중에는 실제로 기록되지 않습니다.</span></div>' +
     '<div class="guide-wrap"><div class="guide-nav" id="guideNav">' +
     GUIDE_SECTIONS.map((s) => '<button type="button" data-guide-sec="' + s.id + '" class="' + (s.id === cur ? 'on' : '') + '">' + esc(s.title) + '</button>').join('') +
     '</div><div class="guide-body" id="guideBody"></div></div>';
@@ -2443,12 +2498,7 @@ function showGuide(initial) {
         '<ul>' + (b.items || []).map((it) => '<li>' + esc(it) + '</li>').join('') + '</ul></div>').join('');
     $('#guideBody', ctl.body).scrollTop = 0;
   }
-  $('#guideNav', ctl.body).addEventListener('click', (e) => {
-    const b = e.target.closest('[data-guide-sec]');
-    if (!b) return;
-    cur = b.dataset.guideSec;
-    renderGuide();
-  });
+  $('#guideNav', ctl.body).addEventListener('click', (e) => { const b = e.target.closest('[data-guide-sec]'); if (!b) return; cur = b.dataset.guideSec; renderGuide(); });
   $('#btnGuideTour', ctl.body).addEventListener('click', () => { ctl.close(); startTour(); });
   renderGuide();
 }
@@ -2457,143 +2507,182 @@ function showGuide(initial) {
    이벤트 연결
    ===================================================================== */
 function bindStaticEvents() {
-  // auth
   $('#authForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     showAuthError('');
-    const email = $('#authEmail').value.trim();
-    const pass = $('#authPass').value;
+    const email = $('#authEmail').value.trim(); const pass = $('#authPass').value;
     if (!email || !pass) { showAuthError('이메일과 비밀번호를 입력하세요.'); return; }
-    const btn = $('#authSubmit');
-    btn.disabled = true;
+    const btn = $('#authSubmit'); btn.disabled = true;
     try {
       const { data, error } = await sb.auth.signInWithPassword({ email, password: pass });
       if (error) throw error;
       await enterApp(data.session);
-    } catch (err) {
-      showAuthError(loginErrorMessage(err));
-    } finally { btn.disabled = false; }
+    } catch (err) { showAuthError(loginErrorMessage(err)); }
+    finally { btn.disabled = false; }
   });
 
-  // nav
-  $('#tabs').addEventListener('click', (e) => {
-    const b = e.target.closest('.tab');
-    if (b) switchView(b.dataset.view);
-  });
+  $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) switchView(b.dataset.view); });
   $('#tabbar').addEventListener('click', (e) => {
-    const b = e.target.closest('.tabbtn');
-    if (!b) return;
-    if (b.id === 'btnMobileMenu') {
-      const m = $('#mobileMenu');
-      m.hidden = !m.hidden;
-      b.setAttribute('aria-expanded', String(!m.hidden));
-      return;
-    }
+    const b = e.target.closest('.tabbtn'); if (!b) return;
+    if (b.id === 'btnMobileMenu') { const m = $('#mobileMenu'); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); return; }
     switchView(b.dataset.view);
   });
   $('#mobileMenu').addEventListener('click', (e) => {
     if (e.target === $('#mobileMenu')) { closeMobileMenu(); return; }
-    const b = e.target.closest('.sheet-item');
-    if (!b) return;
+    const b = e.target.closest('.sheet-item'); if (!b) return;
     if (b.id === 'sheetGuide') { closeMobileMenu(); showGuide('start'); return; }
     if (b.id === 'sheetLogout') { doLogout(); return; }
     if (b.dataset.viewSheet) switchView(b.dataset.viewSheet);
   });
-  $('#brandHome').addEventListener('click', () => switchView('outbound'));
+  $('#brandHome').addEventListener('click', () => switchView('pick'));
   $('#btnGuide').addEventListener('click', () => showGuide('start'));
   $('#btnLogout').addEventListener('click', doLogout);
   $('#btnMyLogout').addEventListener('click', doLogout);
 
-  // outbound
-  $('#outKpi').addEventListener('click', (e) => {
-    const k = e.target.closest('[data-filter]');
-    if (!k) return;
-    state.out.filter = k.dataset.filter;
-    renderOutChips(); renderOutbound();
+  // 알림음 토글
+  $('#btnAlertSound').addEventListener('click', () => {
+    if (!audioUnlocked) { unlockAudio(); if (device.orderAlert) { dingDong(); return; } }
+    device.orderAlert = !device.orderAlert; saveDevice(); updateAlertButton();
+    toast(device.orderAlert ? '새 주문 알림음 켜짐' : '새 주문 알림음 꺼짐', 'ok', 1600);
   });
-  $('#outChips').addEventListener('click', (e) => {
-    const c = e.target.closest('[data-out-filter]');
-    if (!c) return;
-    state.out.filter = c.dataset.outFilter;
-    renderOutChips(); renderOutbound();
-  });
-  $('#outSearch').addEventListener('input', debounce((e) => { state.out.search = e.target.value; renderOutbound(); }, 200));
-  $('#btnOutRefresh').addEventListener('click', async () => { await loadOutbound(); toast('출고 목록 새로고침', 'ok', 1200); });
+
+  // ---- 1. 신규·피킹 ----
+  $('#pickKpi').addEventListener('click', (e) => { const k = e.target.closest('[data-pick-filter]'); if (!k) return; state.pick.filter = k.dataset.pickFilter; renderPick(); });
+  $('#pickChips').addEventListener('click', (e) => { const c = e.target.closest('[data-pick-filter]'); if (!c) return; state.pick.filter = c.dataset.pickFilter; renderPick(); });
+  $('#pickSearch').addEventListener('input', debounce((e) => { state.pick.search = e.target.value; renderPick(); }, 180));
+  $('#btnPickRefresh').addEventListener('click', async () => { await loadPick(); toast('신규·피킹 새로고침', 'ok', 1200); });
   $('#btnOrderRefresh').addEventListener('click', async () => {
     try {
       const res = await api('/wms/orders/refresh', { method: 'POST', body: { minutes: 180 } });
-      toast('카페24 주문 재조회 — 적용 ' + (res.applied || 0) + '건', 'ok');
-      await loadOutbound();
+      toast('카페24 주문 재조회 — 적용 ' + (res.applied || 0) + '건' + (res.recheck ? ' · 마감 ' + (res.recheck.closed_shipped || 0) + '/' + (res.recheck.canceled || 0) : ''), 'ok', 3200);
+      state.knownReady = true;
+      await loadPick();
     } catch (err) { toast(err.message, 'err', 3800); }
   });
+  $('#pickList').addEventListener('click', async (e) => {
+    const open = e.target.closest('[data-open-pick]');
+    const pr = e.target.closest('[data-print-order]');
+    const un = e.target.closest('[data-unprint-order]');
+    if (open) openPick(open.dataset.openPick);
+    else if (pr) printOrderSheet(pr.dataset.printOrder);
+    else if (un) {
+      try { await rpc('fc_unmark_order_printed', { p_order_id: un.dataset.unprintOrder }); toast('미출력으로 되돌렸습니다', 'ok'); await loadPick(); }
+      catch (err) { toast(err.message, 'err'); }
+    }
+  });
+  const pickScanGo = () => {
+    const input = $('#pickScanInput'); const raw = input.value.trim(); input.value = '';
+    if (!raw) return;
+    const ctx = state.pick.ctx;
+    // 피킹 모달이 열려 있고 입력값이 주문번호 형태가 아니면 물건 스캔으로 처리
+    if (ctx && ctx.ctl && document.body.contains(ctx.ctl.modal) && !orderIdFromCode(raw)) {
+      const mi = $('#pickItemInput', ctx.ctl.modal);
+      if (mi) { mi.value = raw; submitPickItemScan(); return; }
+    }
+    const oid = orderIdFromCode(raw);
+    if (oid) { openPick(oid); return; }
+    // 혹시 주문번호 하이픈 없이 15자리로 들어온 경우 시도
+    const digits = raw.replace(/[^0-9]/g, '');
+    if (/^[0-9]{15}$/.test(digits)) { openPick(digits.slice(0, 8) + '-' + digits.slice(8)); return; }
+    if (ctx) {
+      // 주문번호가 아니고 모달도 입력창이 없는 경우 → 새 조회로 시도
+      toast('주문서 바코드(주문번호)를 스캔하세요', 'err'); playErr();
+    } else {
+      toast('주문서 바코드(주문번호)를 스캔하세요', 'err'); playErr();
+    }
+  };
+  $('#btnPickScanGo').addEventListener('click', pickScanGo);
+  $('#pickScanInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); pickScanGo(); } });
+  $('#pickScanInput').addEventListener('change', () => { const v = $('#pickScanInput').value.trim(); if (v) pickScanGo(); });
+
+  // ---- 2. 발송 대기 ----
+  $('#readyKpi').addEventListener('click', (e) => { const k = e.target.closest('[data-ready-filter]'); if (!k) return; state.ready.filter = k.dataset.readyFilter; renderReady(); });
+  $('#readyChips').addEventListener('click', (e) => { const c = e.target.closest('[data-ready-filter]'); if (!c) return; state.ready.filter = c.dataset.readyFilter; renderReady(); });
+  $('#readySearch').addEventListener('input', debounce((e) => { state.ready.search = e.target.value; renderReady(); }, 180));
+  $('#btnReadyRefresh').addEventListener('click', async () => { await loadReady(); toast('발송 대기 새로고침', 'ok', 1200); });
+  $('#readySelectAll').addEventListener('change', (e) => {
+    if (e.target.checked) state.ready.orders.forEach((o) => state.ready.selected.add(o.order_id));
+    else state.ready.selected.clear();
+    renderReady();
+  });
+  $('#btnPairSelected').addEventListener('click', actPairSelected);
+  $('#btnUnpairSelected').addEventListener('click', async () => {
+    const { linkByOrder } = readyGroupData();
+    const shipIds = Array.from(new Set(Array.from(state.ready.selected).map((id) => (linkByOrder.get(id) || {}).shipment_id).filter(Boolean)));
+    if (!shipIds.length) { toast('짝짓기를 해제할 묶음이 선택에 없습니다', 'err'); return; }
+    if (shipIds.length > 1) { toast('한 번에 하나의 묶음만 해제할 수 있습니다. 묶음별로 선택하세요', 'err', 3200); return; }
+    await actUnpair(shipIds[0]);
+  });
+  $('#readyList').addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-ready-check]');
+    if (!cb) return;
+    if (cb.checked) state.ready.selected.add(cb.dataset.readyCheck);
+    else state.ready.selected.delete(cb.dataset.readyCheck);
+    renderReady();
+  });
+  $('#readyList').addEventListener('click', (e) => {
+    const pr = e.target.closest('[data-print-order]');
+    const ot = e.target.closest('[data-order-track]');
+    const gt = e.target.closest('[data-group-track]');
+    const un = e.target.closest('[data-unpair]');
+    const ms = e.target.closest('[data-manual-ship]');
+    if (pr) printOrderSheet(pr.dataset.printOrder);
+    else if (ot) openOrderTracking(ot.dataset.orderTrack);
+    else if (gt) openTrackingModal(Number(gt.dataset.groupTrack));
+    else if (un) actUnpair(Number(un.dataset.unpair));
+    else if (ms) actManualShip(ms.dataset.manualShip);
+  });
+  const verifyScanGo = async () => handleVerifyScanInput();
+  $('#btnVerifyScanGo').addEventListener('click', verifyScanGo);
+  $('#verifyScanInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); verifyScanGo(); } });
+  $('#verifyScanInput').addEventListener('change', () => { const v = $('#verifyScanInput').value.trim(); if (v) verifyScanGo(); });
+
+  // ---- 3. 완료·발송내역 ----
+  $('#doneKpi').addEventListener('click', (e) => { const k = e.target.closest('[data-done-filter]'); if (!k) return; state.done.filter = k.dataset.doneFilter; renderDone(); });
+  $('#doneChips').addEventListener('click', (e) => { const c = e.target.closest('[data-done-filter]'); if (!c) return; state.done.filter = c.dataset.doneFilter; renderDone(); });
+  $('#doneSearch').addEventListener('input', debounce((e) => { state.done.search = e.target.value; renderDone(); }, 180));
+  $('#doneRange').addEventListener('change', async (e) => { state.done.range = e.target.value; await loadDone(); });
+  $('#btnDoneRefresh').addEventListener('click', async () => { await loadDone(); toast('완료 내역 새로고침', 'ok', 1200); });
+  $('#doneList').addEventListener('click', (e) => {
+    const dg = e.target.closest('[data-dispatch-group]');
+    const pr = e.target.closest('[data-print-order]');
+    if (dg) actDispatchGroup(Number(dg.dataset.dispatchGroup));
+    else if (pr) printOrderSheet(pr.dataset.printOrder);
+  });
   $('#btnDispatchAll').addEventListener('click', async () => {
-    if (!confirm('출고 완료(PACKED) 박스를 카페24로 일괄 발송처리할까요?\n(안전 모드에서는 실제 전송 없이 기록만 남깁니다)')) return;
+    if (!confirm('검수 완료(PACKED) 묶음을 카페24로 일괄 발송처리할까요?\n(안전 모드에서는 실제 전송 없이 기록만 남깁니다)')) return;
     try {
       toast('일괄 발송처리 실행 중…', '', 1500);
       const res = await api('/wms/dispatch/batch', { method: 'POST', body: { scope: 'packed' } });
-      showDispatchResult(res);
-      await loadOutbound();
+      showDispatchResult(res); await loadDone();
     } catch (err) { toast(err.message, 'err', 4000); }
   });
   $('#btnDispatchJobs').addEventListener('click', openDispatchJobs);
-  $('#btnLogenExcel').addEventListener('click', openLogenExcel);
-  $('#btnTrackingPaste').addEventListener('click', openTrackingPaste);
-  $('#boxList').addEventListener('click', async (e) => {
-    const openBtn = e.target.closest('[data-open-scan]');
-    const splitBtn = e.target.closest('[data-split-box]');
-    const packBtn = e.target.closest('[data-pack-box]');
-    const dispatchBtn = e.target.closest('[data-dispatch-box]');
-    const unpackBtn = e.target.closest('[data-unpack-box]');
-    const voidBtn = e.target.closest('[data-void-box]');
-    const trackBtn = e.target.closest('[data-track-edit]');
-    if (trackBtn) openTrackingModal(Number(trackBtn.dataset.trackEdit));
-    else if (openBtn) openScan(Number(openBtn.dataset.openScan));
-    else if (splitBtn) openSplitModal(Number(splitBtn.dataset.splitBox));
-    else if (packBtn) { const ok = await actPack(Number(packBtn.dataset.packBox)); if (ok) flash('ok', '출고 완료', '박스 #' + packBtn.dataset.packBox); }
-    else if (dispatchBtn) actDispatchShipment(Number(dispatchBtn.dataset.dispatchBox));
-    else if (unpackBtn) actUnpack(Number(unpackBtn.dataset.unpackBox));
-    else if (voidBtn) actVoid(Number(voidBtn.dataset.voidBox));
-  });
-  $('#unpickPanel').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-open-scan]');
-    if (b) openScan(Number(b.dataset.openScan));
-  });
 
-  // inbound
+  // ---- 5. 입고·라벨 ----
+  $('#inboundSubtabs').addEventListener('click', (e) => { const b = e.target.closest('.subtab'); if (b) setInboundSubtab(b.dataset.subtab); });
   bindCategoryCascade('in', state.in, () => { state.in.page = 1; renderInboundItems(); });
   $('#inSearch').addEventListener('input', debounce((e) => { state.in.search = e.target.value; state.in.page = 1; renderInboundItems(); }, 200));
   $('#inItemTable').addEventListener('click', (e) => {
-    const tr = e.target.closest('tr[data-in-sku]');
-    if (!tr) return;
-    state.in.selectedSku = tr.dataset.inSku;
-    renderInboundItems();
-    $('#inQty').focus();
+    const tr = e.target.closest('tr[data-in-sku]'); if (!tr) return;
+    state.in.selectedSku = tr.dataset.inSku; renderInboundItems(); $('#inQty').focus();
   });
   $('#btnInSubmit').addEventListener('click', submitInbound);
-
-  // labels
   $('#btnLabelPreview').addEventListener('click', () => openLabelPreview());
   $('#unprintedSearch').addEventListener('input', debounce((e) => { state.labels.printSearch = e.target.value; renderUnprinted(); }, 200));
   $('#btnUnprintedRefresh').addEventListener('click', async () => { await loadUnprinted(); toast('미출력 목록 새로고침', 'ok', 1200); });
-  $('#btnUnprintedAll').addEventListener('click', () => {
-    state.labels.unprinted.forEach((g) => { state.labels.qty[g.sku] = 1; });
-    renderUnprinted(); toast('모든 품목 1매씩으로 맞췄습니다', '', 1500);
-  });
+  $('#btnUnprintedAll').addEventListener('click', () => { state.labels.unprinted.forEach((g) => { state.labels.qty[g.sku] = 1; }); renderUnprinted(); toast('모든 품목 1매씩으로 맞췄습니다', '', 1500); });
   $('#unprintedList').addEventListener('input', (e) => {
-    const inp = e.target.closest('[data-unp-qty]');
-    if (!inp) return;
-    const sku = inp.dataset.unpQty;
-    let v = Math.max(0, Math.floor(Number(inp.value || 0)));
+    const inp = e.target.closest('[data-unp-qty]'); if (!inp) return;
+    const sku = inp.dataset.unpQty; let v = Math.max(0, Math.floor(Number(inp.value || 0)));
     const g = state.labels.unprinted.find((x) => x.sku === sku);
     if (g && v > g.serials.length) { v = g.serials.length; inp.value = String(v); }
     state.labels.qty[sku] = v;
   });
   $('#unprintedList').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-unp-max]');
-    if (!b) return;
-    const sku = b.dataset.unpMax;
-    const g = state.labels.unprinted.find((x) => x.sku === sku);
-    if (g) { state.labels.qty[sku] = g.serials.length; renderUnprinted(); }
+    const b = e.target.closest('[data-unp-max]'); if (!b) return;
+    const g = state.labels.unprinted.find((x) => x.sku === b.dataset.unpMax);
+    if (g) { state.labels.qty[g.sku] = g.serials.length; renderUnprinted(); }
   });
   $('#btnPrintSelected').addEventListener('click', async () => {
     const rows = [];
@@ -2603,9 +2692,8 @@ function bindStaticEvents() {
     });
     if (!rows.length) { toast('출력 매수를 1 이상 입력하세요', 'err'); return; }
     if (rows.length > 800) { toast('한 배치는 800매까지입니다', 'err'); return; }
-    try {
-      await printSerialsFlow(rows, { preset: $('#lblPreset').value, startCell: Number($('#lblStart').value || 1), format: $('#lblFormat').value, kind: 'RECEIVE', title: '고유번호 라벨' });
-    } catch (err) { toast(err.message, 'err', 4000); }
+    try { await printSerialsFlow(rows, { preset: $('#lblPreset').value, startCell: Number($('#lblStart').value || 1), format: $('#lblFormat').value, kind: 'RECEIVE', title: '고유번호 라벨' }); }
+    catch (err) { toast(err.message, 'err', 4000); }
   });
   $('#btnReprint').addEventListener('click', async () => {
     const raw = $('#reprintInput').value;
@@ -2626,13 +2714,12 @@ function bindStaticEvents() {
   $('#convFilter').addEventListener('change', (e) => { state.labels.convFilter = e.target.value; state.labels.page = 1; renderConvTable(); });
   $('#convSearch').addEventListener('input', debounce((e) => { state.labels.convSearch = e.target.value; state.labels.page = 1; renderConvTable(); }, 200));
   $('#convTable').addEventListener('click', (e) => {
-    const auditBtn = e.target.closest('[data-conv-audit]');
-    const labelBtn = e.target.closest('[data-conv-label]');
+    const auditBtn = e.target.closest('[data-conv-audit]'); const labelBtn = e.target.closest('[data-conv-label]');
     if (auditBtn) openAuditSubmitModal(auditBtn.dataset.convAudit);
     else if (labelBtn) openBulkLabelModal(labelBtn.dataset.convLabel);
   });
 
-  // stock
+  // ---- 4. 재고 ----
   bindCategoryCascade('stock', state.stock, () => { state.stock.page = 1; renderStock(); });
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockMigration').addEventListener('change', (e) => { state.stock.migration = e.target.value; state.stock.page = 1; renderStock(); });
@@ -2645,39 +2732,35 @@ function bindStaticEvents() {
     $('#stockPart').value = ''; $('#stockMigration').value = ''; $('#stockOnlyStock').checked = false; $('#stockSearch').value = '';
     renderStock();
   });
-  $('#stockTable').addEventListener('click', (e) => {
-    const tr = e.target.closest('tr[data-stock-sku]');
-    if (tr) openStockDetail(tr.dataset.stockSku);
-  });
+  $('#stockTable').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-stock-sku]'); if (tr) openStockDetail(tr.dataset.stockSku); });
 
-  // returns
+  // ---- 6. 반품 ----
   $('#btnRetScanGo').addEventListener('click', () => { const v = $('#retScanInput').value.trim(); if (v) { $('#retScanInput').value = ''; lookupSerial(v); } });
   $('#retScanInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); const v = e.target.value.trim(); if (v) { e.target.value = ''; lookupSerial(v); } } });
   $('#btnReturnSync').addEventListener('click', syncReturns);
 
-  // logs
+  // ---- 7. 내역 ----
   $('#btnLogSearch').addEventListener('click', async () => {
     state.logs.from = $('#logFrom').value; state.logs.to = $('#logTo').value; state.logs.group = $('#logGroup').value; state.logs.search = $('#logSearch').value.trim(); state.logs.page = 1;
     await Promise.all([loadLogRows(), loadLogSummary()]);
   });
   $('#btnLogToday').addEventListener('click', async () => {
-    const t = todayKst(); $('#logFrom').value = t; $('#logTo').value = t;
-    state.logs.from = t; state.logs.to = t; state.logs.page = 1;
+    const t = todayKst(); $('#logFrom').value = t; $('#logTo').value = t; state.logs.from = t; state.logs.to = t; state.logs.page = 1;
     await Promise.all([loadLogRows(), loadLogSummary()]);
   });
   $('#logSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogSearch').click(); });
   $('#btnLogCsv').addEventListener('click', downloadLogsCsv);
 
-  // accounts
-  $('#btnAccountsRefresh').addEventListener('click', refreshAccounts);
-  $('#btnUserNew').addEventListener('click', openUserNewModal);
-
-  // settings
+  // ---- 8. 설정 ----
+  $('#setOrderAlert').addEventListener('change', (e) => {
+    device.orderAlert = e.target.checked; saveDevice(); updateAlertButton();
+    if (device.orderAlert) { unlockAudio(); dingDong(); }
+  });
+  $('#btnTestAlert').addEventListener('click', () => { unlockAudio(); dingDong(); toast(device.orderAlert ? '딩동 — 새 주문 알림 소리입니다' : '알림음이 꺼져 있습니다. 위 스위치를 켜세요', device.orderAlert ? 'ok' : ''); });
   $('#setSound').addEventListener('change', (e) => { device.sound = e.target.checked; saveDevice(); });
   $('#setVolume').addEventListener('input', (e) => { device.volume = Number(e.target.value); saveDevice(); });
   $('#setAutoFocus').addEventListener('change', (e) => { device.autoFocus = e.target.checked; saveDevice(); });
   $('#setVibe').addEventListener('change', (e) => { device.vibe = e.target.checked; saveDevice(); });
-  $('#setAutoNext').addEventListener('change', (e) => { device.autoNext = e.target.checked; saveDevice(); });
   $('#btnMyPassword').addEventListener('click', () => {
     formModal({
       title: '비밀번호 변경',
@@ -2687,10 +2770,12 @@ function bindStaticEvents() {
     });
   });
   $('#btnTutorialAgain').addEventListener('click', () => { startTour(); });
-  $('#btnGoAccounts').addEventListener('click', () => switchView('accounts'));
+  $('#btnGoAccounts').addEventListener('click', () => { const el = $('#accountsSec'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
   $('#btnOpsOrderRefresh').addEventListener('click', () => $('#btnOrderRefresh').click());
   $('#btnOpsReturnSync').addEventListener('click', syncReturns);
   $('#btnOpsHealth').addEventListener('click', refreshHealth);
+  $('#btnAccountsRefresh').addEventListener('click', refreshAccounts);
+  $('#btnUserNew').addEventListener('click', openUserNewModal);
 
   loadDevice();
 }
@@ -2708,9 +2793,7 @@ function openBulkLabelModal(sku) {
     submitText: '고유번호 발급 + 라벨 열기',
     onSubmit: async (v) => {
       const preset = $('#lblPreset').value || 'ILABEL880';
-      const res = await rpc('fc_initial_bulk_generate', {
-        p_sku: sku, p_qty: Number(v.qty), p_preset: preset, p_start_cell: Number(v.start || 1), p_note: '초기 벌크 라벨'
-      });
+      const res = await rpc('fc_initial_bulk_generate', { p_sku: sku, p_qty: Number(v.qty), p_preset: preset, p_start_cell: Number(v.start || 1), p_note: '초기 벌크 라벨' });
       await refreshCoreStock();
       if (state.loaded.labels) { renderConvProgress(); renderConvTable(); await loadBatches(); }
       const rows = res.serials.map((sn) => ({ serial_no: sn, sku, name: itemName(sku) }));
@@ -2726,19 +2809,14 @@ async function init() {
   bindStaticEvents();
   try {
     const { data } = await sb.auth.getSession();
-    if (data && data.session) {
-      await enterApp(data.session);
-    } else {
-      document.body.classList.add('auth-locked');
-    }
+    if (data && data.session) await enterApp(data.session);
+    else document.body.classList.add('auth-locked');
   } catch (err) {
     console.error(err);
     document.body.classList.add('auth-locked');
   }
   sb.auth.onAuthStateChange((event) => {
-    if (event === 'SIGNED_OUT' && state.session) {
-      state.session = null; state.user = null; state.perms = null;
-    }
+    if (event === 'SIGNED_OUT' && state.session) { state.session = null; state.user = null; state.perms = null; }
   });
 }
 

@@ -1103,8 +1103,9 @@ begin
     elsif v_ship.status <> 'OPEN' then
       v_errors := v_errors || jsonb_build_object('shipment_id', v_ship_id, 'error', 'bad_status',
         'message', 'OPEN 상태의 박스에만 송장을 넣을 수 있습니다(' || v_ship.shipment_id || ')');
-    -- 2026-12-21: OPEN 박스는 개별 송장 수정을 허용한다(같은 박스의 기존 송장을 새 번호로 교체).
-    -- 다른 박스에 이미 쓰인 송장번호는 아래 검사에서 그대로 막는다.
+    elsif v_ship.tracking_no is not null and v_ship.tracking_no <> v_tracking then
+      v_errors := v_errors || jsonb_build_object('shipment_id', v_ship_id, 'error', 'tracking_exists',
+        'message', '이미 다른 송장이 있습니다: ' || v_ship.tracking_no);
     elsif exists (select 1 from public.fc_shipments s2 where s2.tracking_no = v_tracking and s2.shipment_id <> v_ship_id) then
       v_errors := v_errors || jsonb_build_object('shipment_id', v_ship_id, 'error', 'tracking_exists',
         'message', '다른 박스에 이미 쓰인 송장번호입니다: ' || v_tracking);

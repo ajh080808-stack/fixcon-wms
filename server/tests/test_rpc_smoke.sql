@@ -129,11 +129,6 @@ BEGIN
   -- 5) 송장 일괄 입력
   v_res := public.fc_issue_tracking(jsonb_build_array(jsonb_build_object('shipment_id', v_ship_id, 'tracking_no', '12345678901')));
   IF NOT (v_res->>'ok')::boolean THEN RAISE EXCEPTION 'issue tracking failed %', v_res; END IF;
-  -- 5b) 같은 OPEN 박스의 송장 수정(교체) 허용 (2026-12-21) · 다른 번호로 바꿔도 ok
-  v_res := public.fc_issue_tracking(jsonb_build_array(jsonb_build_object('shipment_id', v_ship_id, 'tracking_no', '12345678902')));
-  IF NOT (v_res->>'ok')::boolean THEN RAISE EXCEPTION 'edit tracking failed %', v_res; END IF;
-  IF (SELECT tracking_no FROM public.fc_shipments WHERE shipment_id = v_ship_id) <> '12345678902' THEN RAISE EXCEPTION 'tracking edit not saved'; END IF;
-  -- 형식이 틀리면 교체도 거절된다
   v_res := public.fc_issue_tracking(jsonb_build_array(jsonb_build_object('shipment_id', v_ship_id, 'tracking_no', 'abc')));
   IF (v_res->>'ok')::boolean THEN RAISE EXCEPTION 'bad tracking accepted'; END IF;
 

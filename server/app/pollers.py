@@ -1,16 +1,19 @@
-"""카페24 본점 주문 폴러 (60초 간격 · 웹훅 즉시 보정).
+"""카페24 본점 주문 폴러 (60초 간격 · 웹훅 즉시 보정) — v2.
 
 - 주문일(order_date) 창: 최근 CAFE24_POLL_LOOKBACK_MIN(기본 30분) — 겹쳐 조회해 경계 유실을 막는다.
-- 취소완료일(cancel_complete_date) 창: 최근 CAFE24_CANCEL_LOOKBACK_MIN(기본 24시간) —
-  어제 주문이 오늘 취소된 건을 따라잡아 예약 해제·UNPICK 경고를 띄운다.
+- 취소완료일(cancel_complete_date) 창: 최근 CAFE24_CANCEL_LOOKBACK_MIN(기본 24시간).
 - 웹훅(90023 주문접수 / 90025 입금상태 / 90026 취소 등)이 오면 해당 주문을 즉시 재조회한다.
+- v2 활성 주문 재조회(자동 마감): FC_ACTIVE_RECHECK_INTERVAL_SEC(기본 300초)마다, 활성 단계
+  (NEW/PICKING/PICKED/PACKED) 주문 중 cafe24_checked_at 이 오래된 순으로 최대
+  FC_ACTIVE_RECHECK_LIMIT(기본 20)건을 개별 GET 으로 재조회한다.
+  카페24가 N30/N40/N50 이거나 취소/반품완료면 fc_apply_order_state 가 자동 마감한다.
+  (초당 2회 제한 안에서 60초마다 최대 20건 → 0.33 rps 수준으로 여유)
 - 카페24 호출은 전부 GET(읽기)만 한다. 쓰기는 하지 않는다.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -36,6 +39,8 @@ class Cafe24Poller:
         self.last_result: dict[str, Any] = {}
         self.poll_count = 0
         self.last_error: str = ""
+        self._last_active_recheck: datetime | None = None
+        self.active_recheck_summary: dict[str, Any] = {}
         # 테스트에서 sleep을 건너뛰기 위한 훅
         self._initial_delay_sec = float(getattr(settings, "worker_initial_delay_sec", 20))
 
@@ -113,6 +118,15 @@ class Cafe24Poller:
                 self.last_error = str(exc)
                 log.exception("cancel_complete_date poll failed")
 
+        # 4) 활성 주문 카페24 최신 상태 재조회 → 자동 마감
+        recheck: dict[str, Any] = {}
+        try:
+            recheck = await self.recheck_active(now=now)
+        except Exception as exc:
+            errors += 1
+            log.exception("active recheck failed: %s", exc)
+            recheck = {"error": str(exc)}
+
         self.poll_count += 1
         self.last_poll = now
         self.last_result = {
@@ -120,6 +134,7 @@ class Cafe24Poller:
             "errors": errors,
             "refreshed": len(queued),
             "ledger": dict(self.ledger.last_summary or {}),
+            "recheck": recheck,
             "at": now.isoformat(),
         }
         if applied_total > 0:
@@ -155,6 +170,76 @@ class Cafe24Poller:
                 applied += 1
         return applied
 
+    async def recheck_active(
+        self,
+        *,
+        now: datetime | None = None,
+        force: bool = False,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """활성(NEW/PICKING/PICKED/PACKED) 주문의 카페24 최신 상태를 재조회해 자동 마감한다.
+
+        - force=False: FC_ACTIVE_RECHECK_INTERVAL_SEC 마다 1회만 실제 조회.
+        - cafe24_checked_at 이 오래된 순으로 최대 limit 건(기본 FC_ACTIVE_RECHECK_LIMIT)만.
+        """
+        now = now or datetime.now(timezone.utc)
+        interval = max(0, int(getattr(self.settings, "fc_active_recheck_interval_sec", 300)))
+        if not force and interval > 0 and self._last_active_recheck is not None:
+            if (now - self._last_active_recheck).total_seconds() < interval:
+                return {"skipped": True, "reason": "interval", "last": dict(self.active_recheck_summary or {})}
+        if self.client is None:
+            return {"skipped": True, "reason": "no_client"}
+
+        stale_sec = max(30, int(getattr(self.settings, "fc_active_recheck_stale_sec", 300)))
+        max_rows = max(1, int(limit if limit is not None else getattr(self.settings, "fc_active_recheck_limit", 20)))
+        rows = await self.repo.fetch(
+            """
+            select order_id
+              from public.fc_orders
+             where stage in ('NEW','PICKING','PICKED','PACKED')
+               and not canceled
+               and (cafe24_checked_at is null
+                    or cafe24_checked_at < now() - make_interval(secs => $1))
+             order by cafe24_checked_at nulls first, ordered_at asc
+             limit $2
+            """,
+            stale_sec,
+            max_rows,
+        )
+        order_ids = [r["order_id"] for r in rows]
+        summary: dict[str, Any] = {
+            "checked": 0, "applied": 0, "closed_shipped": 0, "canceled": 0,
+            "active": 0, "errors": 0, "candidates": len(order_ids),
+        }
+        for oid in order_ids:
+            try:
+                payload = await self.client.get_order(str(oid))
+                res = await self.ledger.ingest_order_payload(payload, now=now)
+                summary["checked"] += 1
+                if res.get("applied"):
+                    summary["applied"] += 1
+                action = res.get("state_action") or ""
+                if action == "CLOSED_SHIPPED":
+                    summary["closed_shipped"] += 1
+                elif action == "CANCELED":
+                    summary["canceled"] += 1
+                elif action == "ACTIVE":
+                    summary["active"] += 1
+            except Exception as exc:
+                summary["errors"] += 1
+                log.warning("active recheck %s failed: %s", oid, exc)
+        self._last_active_recheck = now
+        self.active_recheck_summary = summary
+        if summary["closed_shipped"] or summary["canceled"]:
+            await self.repo.log(
+                LogEntry(
+                    direction="SYSTEM", action="CAFE24_RECHECK_CLOSE", status="OK",
+                    platform="CAFE24", store_id=self.settings.cafe24.store_id,
+                    message=f"active recheck closed_shipped={summary['closed_shipped']} canceled={summary['canceled']} checked={summary['checked']}",
+                )
+            )
+        return summary
+
     async def refresh_order(self, order_id: str, *, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now(timezone.utc)
         payload = await self.client.get_order(order_id)
@@ -164,4 +249,5 @@ class Cafe24Poller:
         """최근 창 즉시 재조회(웹 '주문 새로고침' 버튼)."""
         now = now or datetime.now(timezone.utc)
         applied = await self._poll_window(now=now, date_type="order_date", lookback_min=minutes)
-        return {"ok": True, "applied": applied, "minutes": minutes}
+        recheck = await self.recheck_active(now=now, force=True, limit=100)
+        return {"ok": True, "applied": applied, "minutes": minutes, "recheck": recheck}

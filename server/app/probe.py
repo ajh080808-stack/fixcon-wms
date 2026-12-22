@@ -101,6 +101,19 @@ async def _fetch_all_categories(client: Cafe24Client) -> list[dict[str, Any]]:
     return out
 
 
+def product_image_url(p: dict[str, Any]) -> str:
+    """카페24 상품 대표 썸네일 URL (list_image → small_image → tiny_image → detail_image)."""
+    for key in ("list_image", "small_image", "tiny_image", "detail_image"):
+        v = str(p.get(key) or "").strip()
+        if v:
+            if v.startswith("//"):
+                return "https:" + v
+            if v.startswith("http://"):
+                return "https://" + v[7:]
+            return v
+    return ""
+
+
 async def _fetch_all_products_with_variants(client: Cafe24Client) -> list[dict[str, Any]]:
     """GET /products?embed=variants&limit=100 — 상품당 품목 100개까지 함께 온다."""
     out: list[dict[str, Any]] = []
@@ -394,6 +407,7 @@ async def collect(snapshot_path: str | Path) -> dict[str, Any]:
                         "display_flag": v_disp,
                         "selling_flag": v_sell,
                         "quantity": qty,
+                        "image_url": product_image_url(p),
                         "meta": {
                             "all_category_nos": cat_nos,
                             "options": opts,

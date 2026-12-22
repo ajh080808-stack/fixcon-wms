@@ -4,66 +4,75 @@ from app.ledger import Ledger
 from tests.conftest import NOW, make_order_payload
 
 
-async def test_ledger_roggen_reserves_and_creates_box(settings, repo):
+def _state_calls(repo):
+    return [c for c in repo.calls if c[0] == "fc_apply_order_state"]
+
+
+async def test_ledger_v2_active_paid_reserves_without_auto_box(settings, repo):
     ledger = Ledger(repo, settings)
     res = await ledger.ingest_order_payload(make_order_payload(), now=NOW)
     assert res["applied"] is True
+    calls = _state_calls(repo)
+    assert len(calls) == 1
+    assert calls[0][1] == ("20261221-0001", "N20", False, False)
+    # v2: 자동 합포장 박스(fc_create_or_attach_box)를 만들지 않는다
     fns = [c[0] for c in repo.calls if c[0].startswith("fc_")]
-    assert fns == ["fc_reserve_order", "fc_create_or_attach_box"]
+    assert fns == ["fc_apply_order_state"]
     assert repo.calls[0][0] == "upsert_order" and repo.calls[0][1]["order_id"] == "20261221-0001"
-    # upsert_order_items 는 sku 매핑을 서버에서 하지 않고 DB 서브쿼리로 맡긴다
     assert any(c[0] == "upsert_order_items" for c in repo.calls)
 
 
-async def test_ledger_same_day_add_uses_box_flow(settings, repo):
+async def test_ledger_v2_same_day_add_no_auto_merge(settings, repo):
+    repo.rpc_results["fc_apply_order_state"] = {"ok": True, "action": "ACTIVE", "stage": "NEW"}
     ledger = Ledger(repo, settings)
     res = await ledger.ingest_order_payload(
         make_order_payload(carrier_code="9999", carrier_name="당일 추가 주문"), now=NOW
     )
-    fns = [c[0] for c in repo.calls if c[0].startswith("fc_")]
-    assert fns == ["fc_reserve_order", "fc_create_or_attach_box"]
     assert res["carrier_kind"] == "SAME_DAY_ADD"
+    assert [c[0] for c in repo.calls if c[0].startswith("fc_")] == ["fc_apply_order_state"]
+    assert res["state_action"] == "ACTIVE"
 
 
-async def test_ledger_quick_and_visit_are_manual_only(settings, repo):
+async def test_ledger_v2_quick_visit_fixcon_same_path(settings, repo):
     ledger = Ledger(repo, settings)
     for code, name in (("9997", "퀵배송"), ("9999", "방문 수령"), ("9999", "픽스콘")):
         repo.calls.clear()
         res = await ledger.ingest_order_payload(
             make_order_payload(order_id=f"O-{name}", carrier_code=code, carrier_name=name), now=NOW
         )
-        fns = [c[0] for c in repo.calls if c[0].startswith("fc_")]
-        assert fns == ["fc_reserve_order"], fns  # 예약만, 박스 자동 생성 없음
-        assert any("manual" in a for a in res["actions"])
+        assert [c[0] for c in repo.calls if c[0].startswith("fc_")] == ["fc_apply_order_state"]
+        assert res["applied"] is True
 
 
-async def test_ledger_canceled_releases_only(settings, repo):
+async def test_ledger_v2_canceled_sets_canceled_flag(settings, repo):
     ledger = Ledger(repo, settings)
     res = await ledger.ingest_order_payload(
         make_order_payload(qty=1, item_status="C40"), now=NOW
     )
-    fns = [c[0] for c in repo.calls if c[0].startswith("fc_")]
-    assert fns == ["fc_release_order"]
+    calls = _state_calls(repo)
+    assert calls and calls[0][1][2] is True  # p_canceled
     assert res["canceled"] is True
 
 
-async def test_ledger_unpaid_does_nothing(settings, repo):
+async def test_ledger_v2_all_shipped_status_passes_shipped_flag(settings, repo):
+    ledger = Ledger(repo, settings)
+    res = await ledger.ingest_order_payload(make_order_payload(item_status="N40"), now=NOW)
+    calls = _state_calls(repo)
+    assert calls and calls[0][1][3] is True  # p_shipped
+    assert res["all_shipped"] is True
+
+
+async def test_ledger_v2_unpaid_passes_state_but_no_reserve(settings, repo):
     ledger = Ledger(repo, settings)
     res = await ledger.ingest_order_payload(
         make_order_payload(paid="F", item_status="N00"), now=NOW
     )
-    assert [c[0] for c in repo.calls if c[0].startswith("fc_")] == []
-    assert any("skip" in a for a in res["actions"])
-
-
-async def test_ledger_logs_held_merge(settings, repo):
-    repo.rpc_results["fc_create_or_attach_box"] = [
-        {"ok": True, "action": "HELD", "reason": "multiple_open_boxes"},
-    ]
-    ledger = Ledger(repo, settings)
-    res = await ledger.ingest_order_payload(make_order_payload(), now=NOW)
-    assert any("box" in a and a["box"]["action"] == "HELD" for a in res["actions"])
-    assert any(getattr(l, "action", "") == "BOX_MERGE_HELD" for l in repo.logs)
+    calls = _state_calls(repo)
+    assert len(calls) == 1
+    # 입금 전은 별도 RPC 없이 DB 가 UNPAID 로 거절한다
+    fns = [c[0] for c in repo.calls if c[0].startswith("fc_")]
+    assert fns == ["fc_apply_order_state"]
+    assert res["applied"] is True
 
 
 async def test_ingest_orders_counts_and_error_isolation(settings, repo):
@@ -72,7 +81,20 @@ async def test_ingest_orders_counts_and_error_isolation(settings, repo):
     def boom(*args):
         raise RuntimeError("db error")
 
-    repo.rpc_results["fc_reserve_order"] = [boom, {"ok": True}]
-    counts = await ledger.ingest_orders([make_order_payload(order_id="A"), make_order_payload(order_id="B")], now=NOW)
-    assert counts["orders"] == 1
+    repo.rpc_results["fc_apply_order_state"] = [
+        boom,
+        {"ok": True, "action": "CLOSED_SHIPPED"},
+        {"ok": True, "action": "CANCELED"},
+    ]
+    counts = await ledger.ingest_orders(
+        [
+            make_order_payload(order_id="A"),
+            make_order_payload(order_id="B", item_status="N40"),
+            make_order_payload(order_id="C", item_status="C40", qty=1),
+        ],
+        now=NOW,
+    )
+    assert counts["orders"] == 2
     assert counts["errors"] == 1
+    assert counts["closed_shipped"] == 1
+    assert counts["canceled"] == 1

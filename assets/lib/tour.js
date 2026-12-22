@@ -1,4 +1,4 @@
-/* 픽스콘 출고 검수 — 인터랙티브 스포트라이트 투어 정의와 말풍선 배치 계산
+/* 픽스콘 출고센터 v2 — 인터랙티브 스포트라이트 투어 정의와 말풍선 배치 계산
 
    - TOUR_STEPS: 실제 화면 요소를 하나씩 짚어 주는 단계 목록.
        view    : 그 단계에서 자동으로 전환할 탭 (null 이면 현재 화면 유지)
@@ -11,18 +11,67 @@
 export const TOUR_STEPS = [
   {
     id: 'tabs',
-    view: 'outbound',
-    targets: ['#tabs .tab[data-view="inbound"]', '#tabbar .tabbtn[data-view="inbound"]'],
+    view: 'pick',
+    targets: ['#tabs .tab[data-view="ready"]', '#tabbar .tabbtn[data-view="ready"]'],
     title: '탭을 눌러 할 일을 고릅니다',
-    text: '화면 위 탭에서 할 일을 고릅니다. 지금은 [입고]를 눌러 보세요. 강조된 곳을 직접 눌러도 다음 단계로 넘어갑니다.',
+    text: '화면 위 탭에서 지금 할 일을 고릅니다. 지금은 [발송 대기]를 눌러 보세요. 강조된 곳을 직접 눌러도 다음 단계로 넘어갑니다.',
+    pointer: '여기 눌러 보세요'
+  },
+  {
+    id: 'pick-scan',
+    view: 'pick',
+    targets: ['#pickScanInput', '#view-pick .scanbar'],
+    title: '주문서 바코드를 찍으면 피킹이 열립니다',
+    text: '신규 주문은 주문번호당 1장입니다. 상단 스캔창에 주문서 바코드(주문번호)를 찍거나 카드의 [피킹 열기]를 누르면 피킹 화면이 열립니다.',
+    pointer: '여기 눌러 보세요'
+  },
+  {
+    id: 'pick-kpi',
+    view: 'pick',
+    targets: ['#pickKpi'],
+    title: '신규 주문은 펄스와 소리로 알립니다',
+    text: '미출력 신규 주문은 빨간 펄스 배지로 blink 하고, 새 주문이 들어오면 딩동 소리가 납니다. 오른쪽 위 [알림음] 버튼으로 켜고 끌 수 있습니다.',
+    pointer: '여기 눌러 보세요'
+  },
+  {
+    id: 'pick-card',
+    view: 'pick',
+    targets: ['#pickList .order-card', '#pickList'],
+    title: '주문서 카드 — 썸네일·품목·인쇄',
+    text: '각 카드에는 대표 썸네일과 품목·수량이 보이고, [주문서 인쇄]로 A4 주문서를 뽑습니다. 1차 피킹을 마치면 자동으로 발송 대기로 넘어갑니다.',
+    pointer: '여기 눌러 보세요'
+  },
+  {
+    id: 'ready-bulk',
+    view: 'ready',
+    targets: ['#view-ready .bulkbar', '#btnReadySelectAll'],
+    title: '발송 대기 — 짝짓기와 송장 입력',
+    text: '1차 피킹을 마친 주문서가 모입니다. 2장 이상 체크해 [선택 주문서 짝짓기]로 묶고, 단건·묶음에 [송장 입력/수정]을 합니다.',
+    pointer: '여기 눌러 보세요'
+  },
+  {
+    id: 'ready-verify',
+    view: 'ready',
+    targets: ['#verifyScanInput', '#view-ready .scanbar'],
+    title: '2차 검수 — 송장 → 주문서 바코드',
+    text: '상단에 송장번호를 찍으면 연결된 주문서가 뜨고, 각 주문서 바코드만 차례로 찍으면 최종 검수 완료(PACKED)가 됩니다.',
+    pointer: '여기 눌러 보세요'
+  },
+  {
+    id: 'done-dispatch',
+    view: 'done',
+    targets: ['#btnDispatchAll'],
+    title: '검수 완료 후 카페24 발송처리',
+    text: '검수 완료(PACKED) 묶음을 카페24로 발송처리합니다. 지금은 안전 모드(DRY_RUN)라 실제 전송 없이 기록만 남깁니다.',
     pointer: '여기 눌러 보세요'
   },
   {
     id: 'inbound-search',
     view: 'inbound',
+    before: 'labelsTabClose',
     targets: ['#inbSearchBar', '#inSearch'],
-    title: '입고할 품목을 찾습니다',
-    text: '대분류 → 중분류 → 소분류 → 세분류 순서로 좁혀 찾거나 검색어로 찾습니다. 아래 표에서 품목을 누르면 오른쪽에 선택됩니다.',
+    title: '입고·라벨: 입고할 품목을 찾습니다',
+    text: '대분류 → 중분류 → 소분류 → 세분류 순서로 좁히거나 검색어로 찾습니다. 표에서 품목을 누르면 오른쪽에 선택됩니다.',
     pointer: '여기 눌러 보세요'
   },
   {
@@ -35,7 +84,8 @@ export const TOUR_STEPS = [
   },
   {
     id: 'labels-preview-btn',
-    view: 'labels',
+    view: 'inbound',
+    before: 'labelsTabOpen',
     targets: ['#btnLabelPreview'],
     title: '라벨 도면을 먼저 눈으로 봅니다',
     text: '입고나 배치를 만들기 전에도 [도면 미리보기·칸 선택]을 누르면 아이라벨 880(280칸)·CL923(230칸) 도면을 바로 볼 수 있습니다.',
@@ -54,43 +104,11 @@ export const TOUR_STEPS = [
     scrollBlock: 'start'
   },
   {
-    id: 'outbound-kpi',
-    view: 'outbound',
-    targets: ['#outKpi'],
-    title: '박스 현황을 한눈에 봅니다',
-    text: '송장 대기 · 합포장 가능 · 출고 완료 · 발송 실패(예외) 박스 수입니다. 칸을 누르면 그 박스만 걸러 봅니다.',
-    pointer: '여기 눌러 보세요'
-  },
-  {
-    id: 'outbound-logen',
-    view: null,
-    targets: ['#btnLogenExcel', '#btnTrackingPaste'],
-    title: '아침: 로젠 엑셀 받기',
-    text: '송장이 없는 박스를 로젠 일괄등록 엑셀로 내려받습니다. 받은 송장번호는 옆의 [송장번호 일괄 입력]에 붙여넣습니다.',
-    pointer: '여기 눌러 보세요'
-  },
-  {
-    id: 'outbound-box',
-    view: null,
-    targets: ['#boxList .box-card [data-open-scan]', '#boxList .box-card', '#boxList'],
-    title: '박스를 열어 바코드를 찍습니다',
-    text: '박스 카드의 [박스 열기(스캔)]를 누르면 스캔 화면이 열립니다. 고유번호를 찍을 때마다 진행률이 올라가고, 다 채우면 [출고 완료]를 누릅니다.',
-    pointer: '여기 눌러 보세요'
-  },
-  {
-    id: 'outbound-dispatch',
-    view: null,
-    targets: ['#btnDispatchAll'],
-    title: '막판: 일괄 카페24 발송처리',
-    text: '출고 완료(PACKED) 박스를 한 번에 카페24로 발송처리합니다. 지금은 안전 모드(DRY_RUN)라 실제 전송 없이 기록만 남깁니다.',
-    pointer: '여기 눌러 보세요'
-  },
-  {
     id: 'returns-scan',
     view: 'returns',
     targets: ['#retScanInput', '#view-returns .work-scan'],
     title: '고유번호·반품: 스캔 한 번으로 이력',
-    text: '고유번호를 스캔하면 입고·라벨·출고·반품 이력이 전부 보입니다. 카페24 반품은 [반품 동기화]로 반품 대기 큐에 모입니다.',
+    text: '고유번호를 스캔하면 입고·피킹·출고·반품 이력이 전부 보입니다. 카페24 반품은 [반품 동기화]로 반품 대기 큐에 모입니다.',
     pointer: '여기 눌러 보세요'
   },
   {
@@ -98,7 +116,7 @@ export const TOUR_STEPS = [
     view: null,
     targets: ['#btnGuide', '#userChip'],
     title: '언제든 다시 볼 수 있어요',
-    text: '[사용 가이드] 안의 "🎯 화면 짚어주는 투어 다시 시작"으로 이 안내를 언제든 다시 돌릴 수 있습니다. 투어를 마칩니다.',
+    text: '[사용 가이드] 안의 "화면 짚어주는 투어 다시 시작"으로 이 안내를 언제든 다시 돌릴 수 있습니다. 투어를 마칩니다.',
     pointer: '여기 눌러 보세요',
     last: true
   }
