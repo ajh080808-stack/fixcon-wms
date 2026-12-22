@@ -12,7 +12,7 @@
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const PX_PER_MM = 96 / 25.4;
-const MAX_LABELS = 800;
+export const MAX_LABELS = 2000; // 재고 일괄 발급(006) 단일 배치 최대 2,000장과 동일(fc_label_batch_create 일반 배치는 800장 유지)
 const OFF_KEY = 'fixcon.label.offset.v1';
 const SET_KEY = 'fixcon.label.set.v1';
 
@@ -122,18 +122,22 @@ export function exactQrPlan(size, opts) {
   return { qrMm, gap, edge, lines, textH: Math.round(textH * 100) / 100 };
 }
 
-/* 라벨 순서 만들기. boundary=true 이면 SKU 가 바뀌는 첫 자리에 '품목 경계 구분 라벨' 한 칸을 끼운다. */
+/* 라벨 순서 만들기. boundary=true 이면 SKU 가 바뀌는 첫 자리에 '품목 경계 구분 라벨' 한 칸을 끼운다.
+   상한(MAX_LABELS=2000)은 구분 라벨 칸을 뺀 실제 라벨 수 기준이라, 구분 칸이 끼어도 마지막 라벨이 잘리지 않는다. */
 export function buildLabelSequence(rows, opts) {
   const withBoundary = !!(opts && opts.boundary);
+  const maxLabels = Math.max(1, Math.floor(Number(opts && opts.maxLabels) || MAX_LABELS));
   const list = (rows || []).filter((r) => r && r.serial_no);
   const out = [];
   let prevSku = null;
   let groupCount = 0;
   let groupStartIdx = -1;
+  let labelCount = 0;
   const flushCount = () => {
     if (groupStartIdx >= 0 && out[groupStartIdx] && out[groupStartIdx].boundary) out[groupStartIdx].count = groupCount;
   };
-  list.forEach((r) => {
+  for (const r of list) {
+    if (labelCount >= maxLabels) break;
     const sku = String(r.sku || '');
     if (withBoundary && sku !== prevSku) {
       flushCount();
@@ -143,11 +147,11 @@ export function buildLabelSequence(rows, opts) {
       prevSku = sku;
     }
     groupCount += 1;
+    labelCount += 1;
     out.push({ ...r, boundary: false });
-    if (out.length >= MAX_LABELS) return;
-  });
+  }
   flushCount();
-  return out.slice(0, MAX_LABELS);
+  return out;
 }
 
 /* sequence → 쪽 배열. exact 는 시작 칸(0-based)을 반영, roll 은 1매=1쪽 */

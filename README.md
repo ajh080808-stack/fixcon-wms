@@ -12,6 +12,7 @@
 **운영 보강(2.3.0 · 004)** — 1차 피킹 **수동 확인**(스캔 생략: `+1 수동 확인`·`수량 전부 확인`·`전체 수동 확인`) · 발송 대기 **수령인 기준 자동 짝짓기**(이름+연락처+주소, 해제한 주문은 재자동묶임 방지) · **취소 확인 배너/버튼**(전체·부분 취소 경고 → `[취소 확인]`). 상세: `docs/V2_OPS_20261222.md`.
 
 **엣지 보완(2.4.0 · 005)** — **클릭 없이 바로 스캔**(전역 HID 스캐너 + 상단 `스캔 대기 중` 배지) · PACKED(미발송) 송장에 **추가 주문 합치기**·**발송 대기로 되돌리기** · **송장 수정/삭제** · 완료 탭 PACKED 묶음 카드(**이 주문 빼기(분리)**·**+ 주문 추가 합치기**) · PACKED 취소의 **완료 탭 빨간 배지/배너**(박스에서 빼기 안내) · 발송 완료 송장 원장 재사용 차단. 상세: `docs/V2_EDGE_20261222.md`.
+**재고 일괄 라벨(2.5.0 · 006)** — [입고·라벨] → [라벨 인쇄 · 초기 전환] 맨 위 **재고 일괄 라벨 발급·인쇄**(4단계 분류·검색·미부착만 필터, 체크박스 선택, 1매씩/미부착 전량/발급 매수 직접 수정, 실시간 품목·장수·페이지 요약, 280장 안내·1,000장 초과 확인·최대 2,000장) · 발급 직후 **아이라벨 880/CL923 도면 미리보기 자동 열림** · [재고] 탭 **[현재 분류 라벨 뽑기]** 필터 승계 · DB `fc_initial_bulk_generate_batch`(단일 트랜잭션·멱등). 상세: `docs/V2_LABEL_BULK_20261222.md`.
 **안전 모드(DRY_RUN) 유지** — 카페24 쓰기(재고 PUT·발송처리 POST·자동 배송완료)는 실제로 나가지 않습니다. 아날로 시스템과는 저장소·DB·서버가 분리되어 있습니다.
 
 - 웹앱(정적): 이 저장소 루트 (`index.html`, `assets/`, `test/`) → GitHub Pages `https://ajh080808-stack.github.io/fixcon-wms/`
@@ -35,6 +36,8 @@ cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 55개
 - `index.html`, `assets/app.js`, `assets/config.js`, `assets/styles.css`, `assets/lib/{auth,serial,logenexcel,labels,guide,tour,categories,stockexcel,parse,cancel}.js`
 - `docs/UI_UPDATE_20261221.md` — 스포트라이트 투어·라벨 도면 미리보기·개별 송장 입력/수정·분류 연동 필터·재고 엑셀 변경 정리
 - `docs/V2_OPS_20261222.md` — 수동 확인·수령인 자동 짝짓기·취소 확인 배너 변경 정리(마이그레이션 004)
+- `docs/V2_EDGE_20261222.md` — PACKED 송장 합치기·수정/삭제·전역 스캐너·취소/분리 엣지 보완 변경 정리(마이그레이션 005)
+- `docs/V2_LABEL_BULK_20261222.md` — 재고 일괄 라벨 발급·인쇄 변경 정리(마이그레이션 006)
 - `server/migrations/002_fixcon_rpcs.sql` — security definer RPC·권한 체크(`wms_has_permission`)
 - `server/app/` — pollers(`cafe24-poller` 60s), ledger, outbox(`stock-outbox`), dispatch_batch, return_sync, cafe24_delivered, reconcile, wms_api, tracking, parsers, status_map, notify
 - `server/scripts/backup.sh`, `server/deploy/fixcon-backup.cron` (매일 03:20 `pg_dump` → `/opt/fixcon-backup/fixcon-YYYYMMDD.sql.gz`)

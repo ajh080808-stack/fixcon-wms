@@ -935,6 +935,25 @@ body.label-open { overflow: hidden; }
   * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
 }
 
+/* ---------- 재고 일괄 라벨 발급·인쇄 ---------- */
+#bulkLabelPanel { scroll-margin-top: 88px; }
+.bulk-label-wrap { max-height: 440px; overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--radius); }
+.bulk-label-wrap table { min-width: 640px; }
+.bulk-label-wrap input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--ink); cursor: pointer; }
+.bulk-label-wrap .bulk-qty { width: 78px; height: 34px; text-align: right; }
+.bulk-label-wrap tr.bulk-row-on { background: #eef4ff; }
+.bulk-guard { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 11px; font-size: 12.5px; margin: 0 0 8px; line-height: 1.5; }
+.bulk-guard.info { background: #eef4ff; border-color: #a9c3ef; color: #163a90; }
+.bulk-guard.warn { background: var(--warn-soft, #fff7e6); border-color: #f0d9a8; color: #7a4f00; }
+.bulk-guard.err { background: var(--err-soft, #fdeceb); border-color: #e2a8a2; color: #a32017; font-weight: 700; }
+.bulk-confirm-body p { margin: 0 0 8px; line-height: 1.55; }
+@media (max-width: 520px) {
+  #bulkSearchBar .cat-select { width: calc(50% - 4px); max-width: none; min-width: 0; flex: 1 1 calc(50% - 4px); }
+  #bulkSearchBar .input { flex: 1 1 100%; }
+  #bulkSearchBar .sf-check { min-height: 34px; }
+  #bulkLabelBar .btn { height: 36px; }
+}
+
 /* ---------- 로그인 ---------- */
 
 body.auth-locked .appbar,

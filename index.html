@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261222d" />
+<link rel="stylesheet" href="assets/styles.css?v=20261222e" />
 </head>
 <body class="auth-locked">
 
@@ -228,6 +228,7 @@
       <input id="stockSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="재고 검색" />
       <button class="btn ghost small" id="btnStockReset" type="button">초기화</button>
       <span class="sf-count" id="stockCount" aria-live="polite"></span>
+      <button class="btn small" id="btnStockLabelPick" type="button" title="지금 선택한 대/중/소/세분류와 검색어를 그대로 [입고·라벨] → [라벨 인쇄 · 초기 전환]의 재고 일괄 라벨 발급 화면으로 넘겨 줍니다">현재 분류 라벨 뽑기</button>
       <button class="btn small primary" id="btnStockExcel" type="button" title="지금 적용된 필터(분류·부품군·전환 상태·검색어)에 맞는 재고를 픽스콘_재고_YYYY-MM-DD.xlsx 로 내려받습니다. 필터가 없으면 전체 재고">재고 엑셀 받기</button>
     </div>
     <div class="table-wrap"><table class="table" id="stockTable"></table></div>
@@ -280,6 +281,35 @@
     </div>
 
     <div id="sub-labels" class="subpanel" hidden>
+      <div class="panel panel-pad" id="bulkLabelPanel">
+        <div class="panel-head">
+          <div class="panel-head-title"><h2 class="panel-title">재고 일괄 라벨 발급·인쇄</h2><span class="dim small" id="bulkLabelInfo">미부착 재고에서만 고유번호를 발급하고 아이라벨 도면을 바로 엽니다</span></div>
+        </div>
+        <div class="toolbar-left bulk-searchbar" id="bulkSearchBar" style="margin-bottom:8px">
+          <select id="bulkCat1" class="select cat-select" aria-label="일괄 대분류"></select>
+          <select id="bulkCat2" class="select cat-select" aria-label="일괄 중분류"></select>
+          <select id="bulkCat3" class="select cat-select" aria-label="일괄 소분류"></select>
+          <select id="bulkCat4" class="select cat-select" aria-label="일괄 세분류"></select>
+          <input id="bulkSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="일괄 라벨 검색" />
+          <label class="sf-check"><input type="checkbox" id="bulkOnlyUnlabeled" checked /> 미부착 수량 있는 품목만</label>
+          <span class="dim small" id="bulkListCount"></span>
+        </div>
+        <div class="bulkbar" id="bulkLabelBar">
+          <button class="btn small" id="btnBulkSelectAll" type="button" title="지금 필터에 보이는 목록 전체(미부착 수량 있는 품목)를 선택합니다">현재 목록 전체 선택</button>
+          <button class="btn small ghost" id="btnBulkClear" type="button">선택 해제</button>
+          <button class="btn small" id="btnBulkOne" type="button" title="샘플·선반용으로 선택한 품목을 각 1매씩만 발급합니다">선택 품목 1매씩</button>
+          <button class="btn small" id="btnBulkFull" type="button" title="선택한 품목의 미부착 수량을 전부 발급합니다">선택 품목 미부착 전량</button>
+          <span class="bulk-info" id="bulkSummary" aria-live="polite">선택 0품목 · 총 0장 (아이라벨 880 기준 약 0페이지)</span>
+        </div>
+        <div class="bulk-guard" id="bulkGuardNote" hidden></div>
+        <div class="table-wrap bulk-label-wrap"><table class="table" id="bulkLabelTable"></table></div>
+        <div id="bulkPager" class="pager"></div>
+        <div class="form-actions" style="margin-top:10px;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn primary" id="btnBulkIssue" type="button" disabled>선택분 일괄 발급 + 라벨 미리보기</button>
+          <span class="dim small" id="bulkIssueStatus" aria-live="polite"></span>
+        </div>
+      </div>
+
       <div class="panel panel-pad" id="labelSettingsPanel">
         <div class="panel-head">
           <div class="panel-head-title"><h2 class="panel-title">라벨 인쇄 설정</h2><span class="dim small" id="labelSettingInfo"></span></div>
@@ -471,6 +501,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261222c"></script>
+<script type="module" src="assets/app.js?v=20261222d"></script>
 </body>
 </html>

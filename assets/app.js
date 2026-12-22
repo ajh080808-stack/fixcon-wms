@@ -6,7 +6,7 @@ import {
   createWmsClient, fetchPermissions, loginErrorMessage, PERMISSION_KEYS, PERMISSION_LABELS
 } from './lib/auth.js';
 import { decodeSerialScan, isValidSerial, normSerial, makeSerial } from './lib/serial.js';
-import { LABEL_PRESETS, createLabelPrinter } from './lib/labels.js';
+import { LABEL_PRESETS, getPreset, createLabelPrinter } from './lib/labels.js';
 import { GUIDE_SECTIONS, hasSeenGuide, markGuideSeen, resetGuideSeen } from './lib/guide.js';
 import { TOUR_STEPS, computeTourLayout } from './lib/tour.js';
 import {
@@ -15,6 +15,10 @@ import {
 import { buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
 import { cancelTabOf, cancelKindTitle, cancelKindBadge, isCancelPending, cancelBadgeCounts, isPackedCancel } from './lib/cancel.js';
 import { installGlobalScanner, classifyScan } from './lib/scanner.js';
+import {
+  clampIssueQty, bulkFilterRows, bulkSummary, presetShortName, stockFilterToBulk, newBulkRequestKey,
+  BULK_HARD_MAX, BULK_MAX_ITEMS
+} from './lib/bulklabel.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -171,6 +175,7 @@ const state = {
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false },
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
+  bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
   retCard: null, accounts: [], health: null,
   knownOrders: new Set(), knownReady: false,
@@ -635,6 +640,7 @@ function bindCategoryCascade(prefix, sel, onChange) {
 function populateCategorySelects() {
   renderCategoryCascade('in', state.in);
   renderCategoryCascade('stock', state.stock);
+  renderCategoryCascade('bulk', state.bulk);
   const parts = Array.from(new Set(state.items.map((i) => i.part_group).filter(Boolean))).sort();
   const partEl = $('#stockPart');
   if (partEl) {
@@ -2286,6 +2292,7 @@ async function loadLabels() {
   await refreshCoreStock();
   await Promise.all([loadUnprinted(), loadBatches(), loadAuditPending()]);
   renderConvProgress(); renderConvTable();
+  renderBulkLabels({ sync: true });
 }
 async function loadUnprinted() {
   const serials = await fetchAll('fc_serials', 'serial_no,sku,status,received_at,label_printed_at', {
@@ -2496,6 +2503,165 @@ async function loadAuditPending() {
         } catch (err) { toast(err.message, 'err'); }
       }
     });
+  }
+}
+
+/* ---------- 재고 일괄 라벨 발급·인쇄 ([입고·라벨] → [라벨 인쇄 · 초기 전환] 맨 위 패널) ---------- */
+const BULK_PAGE_SIZE = 40;
+function bulkPreset() {
+  const id = ($('#lblPreset') && $('#lblPreset').value) || 'ILABEL880';
+  return getPreset(id);
+}
+function bulkFilteredRows() { return bulkFilterRows(state.stockView, state.bulk, state.catIndex); }
+function bulkRow(sku) { return state.stockMap.get(sku) || null; }
+function pruneBulkSelection(rows) {
+  // 현재 필터에 없거나 미부착 수량이 0이 된 품목은 선택에서 뺀다.
+  const ok = new Set(rows.filter((r) => (r.unlabeled_qty || 0) > 0).map((r) => r.sku));
+  Array.from(state.bulk.selected).forEach((sku) => { if (!ok.has(sku)) state.bulk.selected.delete(sku); });
+}
+function bulkQtyFor(sku) {
+  const r = bulkRow(sku); if (!r) return 0;
+  const raw = state.bulk.qty[sku] != null ? state.bulk.qty[sku] : r.unlabeled_qty;
+  const v = clampIssueQty(raw, r.unlabeled_qty);
+  state.bulk.qty[sku] = v;
+  return v;
+}
+function syncBulkFilterInputs() {
+  renderCategoryCascade('bulk', state.bulk);
+  const s = $('#bulkSearch'); if (s && document.activeElement !== s) s.value = state.bulk.search || '';
+  const c = $('#bulkOnlyUnlabeled'); if (c) c.checked = !!state.bulk.onlyUnlabeled;
+}
+function updateBulkSummary() {
+  const el = $('#bulkSummary');
+  const btn = $('#btnBulkIssue');
+  const note = $('#bulkGuardNote');
+  const rows = bulkFilteredRows();
+  const preset = bulkPreset();
+  const sum = bulkSummary(rows, state.bulk.selected, state.bulk.qty, preset);
+  const name = presetShortName(preset);
+  if (el) el.textContent = '선택 ' + fmtNum(sum.count) + '품목 · 총 ' + fmtNum(sum.total) + '장 (' + name + ' 기준 약 ' + fmtNum(sum.pages) + '페이지)';
+  if (btn) btn.disabled = !sum.canIssue || !!state.bulk.issuing;
+  let msg = '', cls = '';
+  if (sum.overMax || sum.overItems) {
+    msg = '총 ' + fmtNum(sum.total) + '장(' + fmtNum(sum.count) + '품목) — 한 번에 최대 ' + fmtNum(BULK_HARD_MAX) + '장 · ' + fmtNum(BULK_MAX_ITEMS) + '품목까지 발급할 수 있습니다. 품목이나 매수를 줄여 나눠서 진행하세요.'; cls = 'err';
+  } else if (sum.overConfirm) {
+    msg = '총 ' + fmtNum(sum.total) + '장(' + name + ' 기준 약 ' + fmtNum(sum.pages) + '페이지) — 1,000장을 넘어서 발급 버튼을 누르면 한 번 더 확인합니다. 한 번에 최대 ' + fmtNum(BULK_HARD_MAX) + '장까지 가능합니다.'; cls = 'warn';
+  } else if (sum.overPage) {
+    msg = '총 ' + fmtNum(sum.total) + '장 — ' + name + ' 1페이지(' + fmtNum(sum.perPage) + '칸)를 넘어 약 ' + fmtNum(sum.pages) + '페이지로 인쇄됩니다.'; cls = 'info';
+  }
+  if (note) { note.hidden = !msg; note.className = 'bulk-guard ' + (cls || 'info'); note.textContent = msg; }
+  return sum;
+}
+function renderBulkLabels(opts) {
+  const o = opts || {};
+  const tbl = $('#bulkLabelTable');
+  if (!tbl) return;
+  if (o.sync) syncBulkFilterInputs();
+  const rows = bulkFilteredRows();
+  pruneBulkSelection(rows);
+  const totalUnlabeled = rows.reduce((a, s) => a + (s.unlabeled_qty || 0), 0);
+  const countEl = $('#bulkListCount');
+  if (countEl) countEl.textContent = rows.length + '품목 · 미부착 ' + fmtNum(totalUnlabeled) + '개';
+  const pages = Math.max(1, Math.ceil(rows.length / BULK_PAGE_SIZE));
+  state.bulk.page = Math.min(Math.max(1, state.bulk.page), pages);
+  const pageRows = rows.slice((state.bulk.page - 1) * BULK_PAGE_SIZE, state.bulk.page * BULK_PAGE_SIZE);
+  tbl.innerHTML = '<thead><tr><th style="width:40px">선택</th><th style="width:52px">사진</th><th>SKU</th><th>품목명 · 옵션</th><th>총 재고</th><th>미부착</th><th>발급 매수</th></tr></thead><tbody>' +
+    (pageRows.length ? pageRows.map((s) => {
+      const unl = s.unlabeled_qty || 0;
+      const checked = unl > 0 && state.bulk.selected.has(s.sku);
+      const q = clampIssueQty(state.bulk.qty[s.sku] != null ? state.bulk.qty[s.sku] : unl, unl);
+      const dis = unl <= 0 ? ' disabled' : '';
+      return '<tr data-bulk-sku="' + esc(s.sku) + '"' + (checked ? ' class="bulk-row-on"' : '') + '>' +
+        '<td><input type="checkbox" data-bulk-check="' + esc(s.sku) + '"' + (checked ? ' checked' : '') + dis + ' aria-label="' + esc(s.sku) + ' 선택" /></td>' +
+        '<td>' + thumbHtml(s.sku, 'sm') + '</td>' +
+        '<td class="mono small">' + esc(s.sku) + '</td>' +
+        '<td><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div><div class="dim small">' + esc(s.option_name || '') + '</div></td>' +
+        '<td class="mono">' + fmtNum(s.physical_qty) + '</td>' +
+        '<td class="mono"><b>' + fmtNum(unl) + '</b></td>' +
+        '<td><input class="input mono bulk-qty" type="number" min="0" max="' + unl + '" step="1" value="' + q + '" data-bulk-qty="' + esc(s.sku) + '"' + dis + ' aria-label="' + esc(s.sku) + ' 발급 매수" /></td>' +
+        '</tr>';
+    }).join('') : '<tr><td colspan="7" class="dim">조건에 맞는 품목이 없습니다. 분류를 넓히거나 “미부착 수량 있는 품목만”을 해제해 보세요.</td></tr>') +
+    '</tbody>';
+  renderPager($('#bulkPager'), state.bulk.page, pages, (p) => { state.bulk.page = p; renderBulkLabels(); });
+  updateBulkSummary();
+}
+function syncBulkRowSelection(inp, v) {
+  const sku = inp.dataset.bulkQty;
+  if (v > 0) state.bulk.selected.add(sku); else state.bulk.selected.delete(sku);
+  const tr = inp.closest('tr');
+  const cb = tr && tr.querySelector('[data-bulk-check]');
+  if (cb) cb.checked = v > 0;
+  if (tr) tr.classList.toggle('bulk-row-on', v > 0);
+  updateBulkSummary();
+}
+function bulkConfirmModal(sum, presetName) {
+  return new Promise((resolve) => {
+    let decided = false;
+    const body = '<div class="bulk-confirm-body">' +
+      '<p>총 <b>' + fmtNum(sum.total) + '장</b>(' + fmtNum(sum.count) + '품목)을 한 번에 발급합니다. ' + esc(presetName) + ' 기준 약 <b>' + fmtNum(sum.pages) + '페이지</b>를 인쇄하게 됩니다.</p>' +
+      '<p class="dim small">한 번에 최대 <b>' + fmtNum(BULK_HARD_MAX) + '장</b>까지 안전하게 발급할 수 있습니다. ' + fmtNum(BULK_HARD_MAX) + '장을 넘거나 ' + fmtNum(BULK_MAX_ITEMS) + '품목을 넘으면 나눠서 진행해야 합니다. 발급 즉시 이 화면의 [미출력 고유번호]에 반영되고 라벨 도면 미리보기가 열립니다.</p>' +
+      '</div>' +
+      '<div class="form-actions"><button class="btn primary" type="button" id="bulkConfirmOk">발급 계속</button><button class="btn ghost" type="button" id="bulkConfirmCancel">취소</button></div>';
+    const ctl = showModal({ title: '1,000장 초과 일괄 발급 확인', sub: '한 번 더 확인해 주세요', bodyHtml: body, narrow: true,
+      onClose: () => { if (!decided) resolve(false); } });
+    $('#bulkConfirmOk', ctl.modal).addEventListener('click', () => { decided = true; ctl.close(); resolve(true); });
+    $('#bulkConfirmCancel', ctl.modal).addEventListener('click', () => { decided = true; ctl.close(); resolve(false); });
+  });
+}
+async function actBulkIssue() {
+  if (state.bulk.issuing) return;
+  const preset = bulkPreset();
+  const name = presetShortName(preset);
+  const sum = bulkSummary(bulkFilteredRows(), state.bulk.selected, state.bulk.qty, preset);
+  if (!sum.count || sum.total <= 0) { toast('발급할 품목을 체크하고 매수를 1 이상 넣으세요', 'err'); return; }
+  if (sum.overItems || sum.overMax) {
+    toast('한 번에 최대 ' + fmtNum(BULK_HARD_MAX) + '장 · ' + fmtNum(BULK_MAX_ITEMS) + '품목까지 발급할 수 있습니다. 나눠서 진행하세요', 'err', 3800);
+    return;
+  }
+  if (sum.overConfirm) {
+    const ok = await bulkConfirmModal(sum, name);
+    if (!ok) return;
+  } else if (sum.overPage) {
+    toast('총 ' + fmtNum(sum.total) + '장 — ' + name + ' 기준 약 ' + fmtNum(sum.pages) + '페이지로 인쇄됩니다(1페이지 초과)', '', 3200);
+  }
+  const items = sum.items.map((x) => ({ sku: x.sku, qty: x.qty }));
+  const startCell = Math.max(1, Number($('#lblStart').value || 1));
+  const format = $('#lblFormat').value || 'qr';
+  const status = $('#bulkIssueStatus');
+  state.bulk.issuing = true;
+  updateBulkSummary();
+  if (status) status.textContent = '고유번호 발급 중… ' + fmtNum(sum.count) + '품목 · ' + fmtNum(sum.total) + '장';
+  try {
+    const res = await rpc('fc_initial_bulk_generate_batch', {
+      p_items: items, p_preset: preset.id, p_start_cell: startCell,
+      p_note: '재고 일괄 라벨 ' + sum.count + '품목 ' + sum.total + '장',
+      p_request_key: newBulkRequestKey()
+    });
+    playOk();
+    state.bulk.issuing = false;
+    state.bulk.selected.clear();
+    state.bulk.qty = {};
+    await refreshCoreStock();
+    if (state.loaded.labels) { await Promise.all([loadUnprinted(), loadBatches()]).catch(() => {}); }
+    renderBulkLabels();
+    renderConvProgress(); renderConvTable();
+    let printRows = (res.rows || []).map((r) => ({ serial_no: r.serial_no, sku: r.sku || '', name: itemName(r.sku) }));
+    if (!printRows.length && res.serials && res.serials.length) printRows = res.serials.map((sn) => ({ serial_no: sn, sku: items[0].sku, name: itemName(items[0].sku) }));
+    const qty = Number(res.qty || sum.total);
+    if (status) status.textContent = '배치 #' + res.batch_id + ' · ' + fmtNum(qty) + '장 발급 완료' + (res.idempotent ? ' (기존 배치)' : '') + ' — 라벨 미리보기에서 인쇄하고 [인쇄 완료 확인]을 누르세요';
+    toast('고유번호 ' + fmtNum(qty) + '장을 발급했습니다 · 배치 #' + res.batch_id + (res.idempotent ? ' (이미 발급된 요청)' : ''), 'ok', 3400);
+    openPrinterForBatch(res.batch_id, printRows, {
+      preset: preset.id, startSlot: startCell, format,
+      title: '재고 일괄 라벨 · ' + fmtNum(sum.count) + '품목 ' + fmtNum(qty) + '매 (배치 #' + res.batch_id + ')',
+      kind: 'INITIAL_BULK',
+      onDone: async () => { try { await refreshCoreStock(); } catch (e) {} renderBulkLabels(); renderConvProgress(); renderConvTable(); }
+    });
+  } catch (err) {
+    playErr();
+    state.bulk.issuing = false;
+    if (status) status.textContent = '';
+    updateBulkSummary();
+    toast((err && err.message) || '일괄 발급에 실패했습니다', 'err', 4200);
   }
 }
 
@@ -3449,6 +3615,76 @@ function bindStaticEvents() {
     else if (labelBtn) openBulkLabelModal(labelBtn.dataset.convLabel);
   });
 
+  // ---- 재고 일괄 라벨 발급·인쇄 ----
+  bindCategoryCascade('bulk', state.bulk, () => { state.bulk.page = 1; renderBulkLabels(); });
+  $('#bulkSearch').addEventListener('input', debounce((e) => { state.bulk.search = e.target.value; state.bulk.page = 1; renderBulkLabels(); }, 180));
+  $('#bulkOnlyUnlabeled').addEventListener('change', (e) => { state.bulk.onlyUnlabeled = e.target.checked; state.bulk.page = 1; renderBulkLabels(); });
+  $('#lblPreset').addEventListener('change', () => updateBulkSummary());
+  $('#btnBulkSelectAll').addEventListener('click', () => {
+    const rows = bulkFilteredRows().filter((r) => (r.unlabeled_qty || 0) > 0);
+    rows.forEach((r) => {
+      state.bulk.selected.add(r.sku);
+      if (!(Number(state.bulk.qty[r.sku]) > 0)) state.bulk.qty[r.sku] = r.unlabeled_qty;
+    });
+    renderBulkLabels();
+    toast(rows.length ? ('현재 목록 ' + rows.length + '품목을 선택했습니다') : '현재 목록에 미부착 수량이 있는 품목이 없습니다', rows.length ? 'ok' : 'err', 1800);
+  });
+  $('#btnBulkClear').addEventListener('click', () => { state.bulk.selected.clear(); renderBulkLabels(); });
+  $('#btnBulkOne').addEventListener('click', () => {
+    if (!state.bulk.selected.size) { toast('먼저 품목을 체크하세요', 'err'); return; }
+    let n = 0;
+    Array.from(state.bulk.selected).forEach((sku) => {
+      const r = bulkRow(sku);
+      if (r && (r.unlabeled_qty || 0) > 0) { state.bulk.qty[sku] = 1; n += 1; } else state.bulk.selected.delete(sku);
+    });
+    renderBulkLabels();
+    toast('선택 ' + n + '품목을 1매씩으로 맞췄습니다', 'ok', 1600);
+  });
+  $('#btnBulkFull').addEventListener('click', () => {
+    if (!state.bulk.selected.size) { toast('먼저 품목을 체크하세요', 'err'); return; }
+    let n = 0;
+    Array.from(state.bulk.selected).forEach((sku) => {
+      const r = bulkRow(sku);
+      if (r && (r.unlabeled_qty || 0) > 0) { state.bulk.qty[sku] = r.unlabeled_qty; n += 1; } else state.bulk.selected.delete(sku);
+    });
+    renderBulkLabels();
+    toast('선택 ' + n + '품목을 미부착 전량으로 맞췄습니다', 'ok', 1600);
+  });
+  $('#bulkLabelTable').addEventListener('input', (e) => {
+    const inp = e.target.closest('[data-bulk-qty]'); if (!inp) return;
+    const sku = inp.dataset.bulkQty; const row = bulkRow(sku); if (!row) return;
+    const raw = inp.value === '' ? 0 : Number(inp.value);
+    const v = clampIssueQty(raw, row.unlabeled_qty);
+    state.bulk.qty[sku] = v;
+    syncBulkRowSelection(inp, v);
+  });
+  $('#bulkLabelTable').addEventListener('change', (e) => {
+    const qInp = e.target.closest('[data-bulk-qty]');
+    if (qInp) {
+      const sku = qInp.dataset.bulkQty; const row = bulkRow(sku); if (!row) return;
+      const v = clampIssueQty(qInp.value, row.unlabeled_qty);
+      qInp.value = String(v);
+      state.bulk.qty[sku] = v;
+      syncBulkRowSelection(qInp, v);
+      return;
+    }
+    const cb = e.target.closest('[data-bulk-check]'); if (!cb) return;
+    const sku = cb.dataset.bulkCheck; const row = bulkRow(sku);
+    if (!row || !((row.unlabeled_qty || 0) > 0)) { cb.checked = false; return; }
+    if (cb.checked) {
+      state.bulk.selected.add(sku);
+      if (!(Number(state.bulk.qty[sku]) > 0)) state.bulk.qty[sku] = row.unlabeled_qty;
+    } else state.bulk.selected.delete(sku);
+    const tr = cb.closest('tr');
+    if (tr) {
+      tr.classList.toggle('bulk-row-on', cb.checked);
+      const qi = tr.querySelector('[data-bulk-qty]');
+      if (qi && cb.checked) qi.value = String(clampIssueQty(state.bulk.qty[sku], row.unlabeled_qty));
+    }
+    updateBulkSummary();
+  });
+  $('#btnBulkIssue').addEventListener('click', actBulkIssue);
+
   // ---- 4. 재고 ----
   bindCategoryCascade('stock', state.stock, () => { state.stock.page = 1; renderStock(); });
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
@@ -3456,6 +3692,26 @@ function bindStaticEvents() {
   $('#stockOnlyStock').addEventListener('change', (e) => { state.stock.onlyStock = e.target.checked; state.stock.page = 1; renderStock(); });
   $('#stockSearch').addEventListener('input', debounce((e) => { state.stock.search = e.target.value; state.stock.page = 1; renderStock(); }, 180));
   $('#btnStockExcel').addEventListener('click', downloadStockExcel);
+  $('#btnStockLabelPick').addEventListener('click', async () => {
+    const b = stockFilterToBulk(state.stock);
+    state.bulk.cat1 = b.cat1; state.bulk.cat2 = b.cat2; state.bulk.cat3 = b.cat3; state.bulk.cat4 = b.cat4;
+    state.bulk.search = b.search;
+    state.bulk.onlyUnlabeled = true;
+    state.bulk.page = 1;
+    state.bulk.selected.clear();
+    state.bulk.qty = {};
+    state.inboundSubtab = 'labels';
+    $$('#inboundSubtabs .subtab').forEach((x) => x.classList.toggle('active', x.dataset.subtab === 'labels'));
+    $('#sub-inbound').hidden = true;
+    $('#sub-labels').hidden = false;
+    const st = $('#bulkIssueStatus'); if (st) st.textContent = '';
+    renderBulkLabels({ sync: true }); // 넘어오자마자 승계된 필터·목록·요약을 먼저 보여 준다(이어서 loadLabels 가 최신 재고로 다시 그린다)
+    await switchView('inbound');
+    const n = bulkFilteredRows().length;
+    const panel = $('#bulkLabelPanel'); if (panel && panel.scrollIntoView) { try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+    toast(n ? ('현재 재고 분류·검색어를 그대로 가져왔습니다 · 미부착 ' + n + '품목')
+      : '이 조건에 미부착 수량이 있는 품목이 없습니다 — 분류를 넓히거나 “미부착 수량 있는 품목만”을 해제해 보세요', n ? 'ok' : '', 3200);
+  });
   $('#btnStockReset').addEventListener('click', () => {
     state.stock = { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false };
     renderCategoryCascade('stock', state.stock);
