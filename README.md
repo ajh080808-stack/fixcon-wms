@@ -14,11 +14,13 @@
 **엣지 보완(2.4.0 · 005)** — **클릭 없이 바로 스캔**(전역 HID 스캐너 + 상단 `스캔 대기 중` 배지) · PACKED(미발송) 송장에 **추가 주문 합치기**·**발송 대기로 되돌리기** · **송장 수정/삭제** · 완료 탭 PACKED 묶음 카드(**이 주문 빼기(분리)**·**+ 주문 추가 합치기**) · PACKED 취소의 **완료 탭 빨간 배지/배너**(박스에서 빼기 안내) · 발송 완료 송장 원장 재사용 차단. 상세: `docs/V2_EDGE_20261222.md`.
 **재고 일괄 라벨(2.5.0 · 006)** — [입고·라벨] → [라벨 인쇄 · 초기 전환] 맨 위 **재고 일괄 라벨 발급·인쇄**(4단계 분류·검색·미부착만 필터, 체크박스 선택, 1매씩/미부착 전량/발급 매수 직접 수정, 실시간 품목·장수·페이지 요약, 280장 안내·1,000장 초과 확인·최대 2,000장) · 발급 직후 **아이라벨 880/CL923 도면 미리보기 자동 열림** · [재고] 탭 **[현재 분류 라벨 뽑기]** 필터 승계 · DB `fc_initial_bulk_generate_batch`(단일 트랜잭션·멱등). 상세: `docs/V2_LABEL_BULK_20261222.md`.
 **라벨 풀네임·분할 큐·페이지 재인쇄·여백 보정(2.6.0)** — 경계(구분) 칸 **SKU+품목명·옵션 풀네임+`총 N개` 자동 글자 크기**(긴 이름은 인접 2칸 병합 / 행 끝은 `1/2`·`2/2` 이어쓰기, 옅은 노랑 바탕·진한 테두리) · 상단 **[경계 칸 포함]** 토글 · 사이드바 **품목 목차** · 2,000장·500품목 초과 시 막지 않고 **대량 인쇄 대기 큐**(분할 1,000장 기본 / 560·840·1,120·1,680·2,000장, 배치 카드 `[이 배치 발급 + 미리보기]`, `#labelView` **`[인쇄 완료 → 다음 배치 열기]`**) · **`[특정 페이지만 인쇄]`**(`2`·`2-3`, 그 쪽만 1페이지 PDF) + `[최근 라벨 배치]` **`[페이지 골라 재인쇄]`**(고유번호 새 생성 0) · **용지 여백 보정 X/Y ±10mm·0.5mm 스텝·`[0, 0 초기화]`**(규격별 저장, `.label-grid` 전체 이동). 상세: `docs/V2_LABEL_V26_20261222.md`.
+**예비 스티커·가격 비교(2.7.0 · 007)** — [입고·라벨]→[라벨 인쇄] 맨 위 **예비 스티커 발급·인쇄(재고 수량 무변경)** 패널: 품목당 A4 1장(280칸) 기본 · 2장(560매) · 1매씩 직접 입력, 전체 2,776품목 선택 → 배치 자동 큐(DB 쓰기 0, 1품목=1장), `fc_preprint_generate_batch` 로 `PREPRINTED` 발급(`fc_item_stock` 무변경), A4 상단 여백(9.5mm) **상단 품목 헤더(SKU+품목명+옵션)**, PREPRINTED 시리얼 피킹·출고 스냅샷(`sold_*`)·복원. **시리얼 조회 카드 가격 비교 박스**: 당시 구매가 vs 현재 판매가(카페24 읽기 전용 동기화) · 차액 문구 · 구매자/회원ID/수령인 · 주문일시/출고일시. fixcon-sync **0.6.0** `price-sync` 일일 워커 + 주문 가격 저장. 상세: `docs/V2_LABEL_V27_20261222.md`.
+
 **안전 모드(DRY_RUN) 유지** — 카페24 쓰기(재고 PUT·발송처리 POST·자동 배송완료)는 실제로 나가지 않습니다. 아날로 시스템과는 저장소·DB·서버가 분리되어 있습니다.
 
 - 웹앱(정적): 이 저장소 루트 (`index.html`, `assets/`, `test/`) → GitHub Pages `https://ajh080808-stack.github.io/fixcon-wms/`
 - Supabase: 프로젝트 `fixcon-wms` · 서울 리전 `ap-northeast-2` · ref `wakmikicathunrjqhgsa`
-- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` · `15.165.217.182` · `https://fixcon.analo.kr` (Caddy → 127.0.0.1:8081) · v0.4.0
+- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` · `15.165.217.182` · `https://fixcon.analo.kr` (Caddy → 127.0.0.1:8081) · v0.6.0
 - 서버 코드: `server/` (`app/`, `deploy/`, `migrations/`, `scripts/`, `tests/`)
 
 ### 주요 화면 (8탭)
@@ -29,8 +31,8 @@
 
 ### 테스트
 ```bash
-npm test                      # node test/run-all.mjs (파서·스캔·라벨 도면·시리얼 체크섬·투어 배치·취소 배지)
-cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 55개
+npm test                      # node test/run-all.mjs (파서·스캔·라벨 도면·시리얼 체크섬·투어 배치·취소 배지·예비 스티커·헤더)
+cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 65개
 ```
 
 ### 2단계 산출물
@@ -40,6 +42,7 @@ cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 55개
 - `docs/V2_EDGE_20261222.md` — PACKED 송장 합치기·수정/삭제·전역 스캐너·취소/분리 엣지 보완 변경 정리(마이그레이션 005)
 - `docs/V2_LABEL_BULK_20261222.md` — 재고 일괄 라벨 발급·인쇄 변경 정리(마이그레이션 006)
 - `docs/V2_LABEL_V26_20261222.md` — 라벨 풀네임 경계 칸·대량 분할 큐·특정 페이지 재인쇄·여백 보정(웹앱 2.6.0)
+- `docs/V2_LABEL_V27_20261222.md` — 예비 스티커(PREPRINTED·상단 품목 헤더) · 당시 구매가 vs 현재 판매가 비교(웹앱 2.7.0 · 마이그레이션 007 · fixcon-sync 0.6.0)
 - `server/migrations/002_fixcon_rpcs.sql` — security definer RPC·권한 체크(`wms_has_permission`)
 - `server/app/` — pollers(`cafe24-poller` 60s), ledger, outbox(`stock-outbox`), dispatch_batch, return_sync, cafe24_delivered, reconcile, wms_api, tracking, parsers, status_map, notify
 - `server/scripts/backup.sh`, `server/deploy/fixcon-backup.cron` (매일 03:20 `pg_dump` → `/opt/fixcon-backup/fixcon-YYYYMMDD.sql.gz`)

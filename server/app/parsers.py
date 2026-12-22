@@ -1,12 +1,15 @@
 """카페24 주문 응답 → fixcon-wms 저장용 정규화 Dict.
 
 analo-sync `app/parsers.py` 의 카페24 부분을 픽스콘 모델(합포장 거래처 키·배송사 분류·취소수량)에
-맞게 다듬었다. 금액·가격 필드는 읽지도 저장하지도 않는다.
+맞게 다듬었다. v0.6.0(007)부터 주문 품목의 당시 가격(product_price·option_price·payment_amount)을
+읽어 unit_price·option_price·payment_price 로 저장한다. 이 값은 조회(당시 구매가 vs 현재 판매가)용이고
+금액을 바꾸는 기능은 없다.
 """
 from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 from .status_map import is_cancel_done, is_return_related
@@ -40,6 +43,21 @@ def parse_dt(value: Any) -> datetime | None:
 
 def _clean_address(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def _num(value: Any) -> Decimal | None:
+    """카페24 금액 문자열('30800.00') → Decimal. 비어 있으면 None."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    text = str(value).strip()
+    if text == "":
+        return None
+    try:
+        return Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _memo(*values: Any) -> str:
@@ -166,6 +184,10 @@ def parse_cafe24_order(
                 "carrier_code": item_carrier_code,
                 "carrier_name": item_carrier_name,
                 "is_return_claim": is_return_related(status, it.get("claim_code")),
+                # 주문 당시 가격 (카페24 주문 품목 필드, 읽기 전용)
+                "unit_price": _num(it.get("product_price")),
+                "option_price": _num(it.get("option_price")),
+                "payment_price": _num(it.get("payment_amount")),
             }
         )
 

@@ -53,6 +53,7 @@ const DEFAULT_SET = {
   showSku: false,
   cutline: false,
   boundary: true,
+  pageHeader: false,
   startSlot: 1
 };
 
@@ -189,6 +190,56 @@ export function boundaryNameText(item) {
   if (!name) name = [product, option].filter(Boolean).join(' / ');
   if (option && !name.includes(option)) name = name ? (name + ' / ' + option) : option;
   return name || String((item && item.sku) || '');
+}
+
+/* ---------- 페이지 상단 품목 헤더 (예비 스티커 1품목 1장 등) ----------
+   아이라벨 880 상단 여백(9.5mm) 안에 SKU + 품목명 풀네임 + 옵션을 크게 넣는다.
+   라벨 칸은 9.5mm 아래에서 시작하므로 QR 280칸과 겹치지 않는다. */
+export const HEADER_PT_STEPS = [18, 16.5, 15, 13.5, 12, 11, 10, 9, 8, 7.2, 6.5, 6, 5.5, 5, 4.6, 4.2, 3.8];
+const HEADER_LINE_H = 1.16;
+
+export function pageHeaderGroups(items) {
+  const map = new Map();
+  (items || []).forEach((r) => {
+    if (!r || r.boundary || r.boundaryCovered) return;
+    const sku = String(r.sku || '').trim();
+    if (!sku) return;
+    if (!map.has(sku)) map.set(sku, { sku, name: boundaryNameText(r), count: 0 });
+    map.get(sku).count += 1;
+  });
+  return Array.from(map.values());
+}
+
+export function pageHeaderText(groups) {
+  const g = groups || [];
+  if (!g.length) return { sku: '', name: '' };
+  if (g.length === 1) return { sku: g[0].sku, name: g[0].name };
+  const total = g.reduce((a, x) => a + x.count, 0);
+  return { sku: g[0].sku, name: g[0].name + ' 외 ' + (g.length - 1) + '품목 · 총 ' + total + '칸' };
+}
+
+/* 헤더 글자 계획: 한 줄에 들어가는 가장 큰 pt → 안 되면 두 줄(SKU+앞부분 / 뒷부분). */
+export function planPageHeader(text, widthMm, heightMm) {
+  const sku = String((text && text.sku) || '');
+  const name = String((text && text.name) || '');
+  const totalW = Math.max(1, num(widthMm, 194));
+  const maxH = Math.max(2.5, num(heightMm, 8.3));
+  const line = sku ? (sku + '  ' + name) : name;
+  for (const pt of HEADER_PT_STEPS) {
+    if (pt < 8) break; // 8pt 보다 작으면 한 줄을 억지로 줄이지 않고 두 줄로 나눈다
+    if (textUnits(line) * pt * PT_MM <= totalW && pt * PT_MM * HEADER_LINE_H <= maxH) {
+      return { pt, lines: [line], oneLine: true, sku, name };
+    }
+  }
+  // 두 줄: 첫 줄 SKU + 이름 앞부분, 둘째 줄 이름 뒷부분
+  const parts = splitBoundaryName(name);
+  const lines = [sku ? (sku + '  ' + parts[0]) : parts[0], parts[1] || ''].filter((s) => String(s).trim() !== '');
+  for (const pt of [7.5, 7, 6.5, 6, 5.5, 5, 4.6, 4.2, 3.8, 3.4]) {
+    const wOk = lines.every((ln) => textUnits(ln) * pt * PT_MM <= totalW);
+    const hOk = lines.length * pt * PT_MM * HEADER_LINE_H <= maxH;
+    if (wOk && hOk) return { pt, lines, oneLine: false, sku, name };
+  }
+  return { pt: 3.4, lines, oneLine: false, sku, name };
 }
 
 function bdMetrics(namePt) {
@@ -625,6 +676,7 @@ export function createLabelPrinter(deps) {
             '<label class="lv-check"><input type="checkbox" id="lvShowSku" /> 고유번호 글자 표시</label>' +
             '<label class="lv-check"><input type="checkbox" id="lvShowName" /> 품목명 표시</label>' +
             '<label class="lv-check"><input type="checkbox" id="lvCutline" /> 재단선</label>' +
+            '<label class="lv-check" title="페이지 상단 여백에 SKU·품목명 풀네임·옵션을 크게 인쇄합니다(예비 스티커 1품목 1장에 적합)"><input type="checkbox" id="lvPageHeader" /> 상단 품목 헤더 (SKU·품목명)</label>' +
             (opt.lockBoundary ? '' : '<label class="lv-check"><input type="checkbox" id="lvBoundary" /> 품목 경계 구분 라벨</label>') +
           '</div>' +
           '<div class="lv-group"><div class="lv-total" id="lvTotal"></div></div>' +
@@ -645,7 +697,7 @@ export function createLabelPrinter(deps) {
   function $(sel) { return root.querySelector(sel); }
 
   function snapshot() {
-    return { preset: state.preset, startSlot: state.startSlot, format: state.format, boundary: !!state.boundary, preview: !!opt.preview };
+    return { preset: state.preset, startSlot: state.startSlot, format: state.format, boundary: !!state.boundary, pageHeader: !!state.pageHeader, preview: !!opt.preview };
   }
   function notifyChange() {
     if (opt && typeof opt.onChange === 'function') { try { opt.onChange(snapshot()); } catch (e) {} }
@@ -724,11 +776,11 @@ export function createLabelPrinter(deps) {
       notifyChange();
       toast(opt.preview ? (state.startSlot + '번 칸이 시작 칸입니다 · 미리보기라 기록되지 않습니다') : (state.startSlot + '번 칸부터 인쇄합니다'), 'ok', 1500);
     });
-    ['lvShowSku', 'lvShowName', 'lvCutline', 'lvBoundary'].forEach((id) => {
+    ['lvShowSku', 'lvShowName', 'lvCutline', 'lvBoundary', 'lvPageHeader'].forEach((id) => {
       const el = $('#' + id);
       if (!el) return; // lockBoundary 모드에서는 경계 라벨 체크박스가 없다
       el.addEventListener('change', (e) => {
-        const key = id === 'lvShowSku' ? 'showSku' : id === 'lvShowName' ? 'showName' : id === 'lvCutline' ? 'cutline' : 'boundary';
+        const key = id === 'lvShowSku' ? 'showSku' : id === 'lvShowName' ? 'showName' : id === 'lvCutline' ? 'cutline' : id === 'lvPageHeader' ? 'pageHeader' : 'boundary';
         if (key === 'boundary') { setBoundary(e.target.checked); return; }
         state[key] = e.target.checked;
         saveSet();
@@ -845,6 +897,8 @@ export function createLabelPrinter(deps) {
     $('#lvShowSku').checked = !!state.showSku;
     $('#lvShowName').checked = !!state.showName;
     $('#lvCutline').checked = !!state.cutline;
+    const phEl = $('#lvPageHeader');
+    if (phEl) phEl.checked = !!state.pageHeader;
     const bEl = $('#lvBoundary');
     if (bEl) bEl.checked = !!state.boundary;
     const bTop = $('#lvBoundaryTop');
@@ -993,6 +1047,20 @@ export function createLabelPrinter(deps) {
     '</div>';
   }
 
+  function pageHeaderHtml(pg, p) {
+    const groups = pageHeaderGroups(pg.items);
+    if (!groups.length) return '';
+    const t = pageHeaderText(groups);
+    const padX = p.padX != null ? p.padX : 8;
+    const widthMm = p.w - padX * 2;
+    const topMm = 0.9;
+    const heightMm = Math.max(4, (p.padY != null ? p.padY : 9.5) - topMm - 1.2);
+    const plan = planPageHeader(t, widthMm, heightMm);
+    return '<div class="page-header" data-sku="' + esc(t.sku) + '" data-pt="' + plan.pt + '" style="left:' + padX + 'mm;right:' + padX + 'mm;top:' + topMm + 'mm;height:' + heightMm.toFixed(2) + 'mm;--ph-pt:' + plan.pt + 'pt">' +
+      plan.lines.map((ln, i) => '<div class="ph-line' + (i === 0 ? ' ph-main' : '') + '">' + esc(ln) + '</div>').join('') +
+      '</div>';
+  }
+
   function exactPageHtml(pg, p, pageCls, pageStyle, pageIndex, pageCountAll, gridStyle) {
     const count = p.cols * p.rows;
     const pickable = pageIndex === 0;
@@ -1020,6 +1088,7 @@ export function createLabelPrinter(deps) {
     }
     return '<div class="' + pageCls + (pickable ? ' pickable' : '') + '" data-page="' + (pageIndex + 1) + '" style="' + pageStyle + '">' +
       '<span class="page-tag">' + (pageIndex + 1) + ' / ' + pageCountAll + '쪽' + (pickable && pg.start ? ' · ' + (pg.start + 1) + '번 칸부터' : '') + '</span>' +
+      (state.pageHeader ? pageHeaderHtml(pg, p) : '') +
       '<div class="label-grid" style="' + gridStyle + '">' + slots.join('') + '</div></div>';
   }
 
@@ -1255,6 +1324,7 @@ export function createLabelPrinter(deps) {
     if (opt.startSlot) state.startSlot = clampStartSlot(opt.startSlot, 999);
     if (opt.boundary != null) state.boundary = !!opt.boundary;
     if (opt.lockBoundary && opt.boundary === undefined) state.boundary = true;
+    if (opt.pageHeader != null) state.pageHeader = !!opt.pageHeader;
     if (!PRESET_IDS.includes(state.preset)) state.preset = DEFAULT_SET.preset;
     const p = preset();
     if (p.exact && !opt.format) state.format = 'qr';

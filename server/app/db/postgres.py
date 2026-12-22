@@ -167,11 +167,12 @@ class PgRepository:
                 insert into public.fc_order_items (
                   order_item_id, order_id, sku, cafe24_product_no, cafe24_variant_code,
                   product_name, option_name, ordered_qty, canceled_qty, cafe24_item_status,
-                  claim_code, claim_quantity, unmapped, carrier_code, carrier_name, updated_at
+                  claim_code, claim_quantity, unmapped, carrier_code, carrier_name,
+                  unit_price, option_price, payment_price, updated_at
                 ) values (
                   $1, $2,
                   (select sku from public.fc_items where cafe24_variant_code = $3),
-                  $4, $3, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now()
+                  $4, $3, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now()
                 )
                 on conflict (order_item_id) do update set
                   sku = coalesce(excluded.sku, public.fc_order_items.sku),
@@ -187,6 +188,9 @@ class PgRepository:
                   unmapped = excluded.sku is null and public.fc_order_items.sku is null,
                   carrier_code = case when excluded.carrier_code <> '' then excluded.carrier_code else public.fc_order_items.carrier_code end,
                   carrier_name = case when excluded.carrier_name <> '' then excluded.carrier_name else public.fc_order_items.carrier_name end,
+                  unit_price = coalesce(excluded.unit_price, public.fc_order_items.unit_price),
+                  option_price = coalesce(excluded.option_price, public.fc_order_items.option_price),
+                  payment_price = coalesce(excluded.payment_price, public.fc_order_items.payment_price),
                   updated_at = now()
                 """,
                 it["order_item_id"], it["order_id"], it.get("cafe24_variant_code") or None,
@@ -195,9 +199,64 @@ class PgRepository:
                 int(it.get("canceled_qty") or 0), it.get("cafe24_item_status") or "",
                 it.get("claim_code") or "", int(it.get("claim_quantity") or 0),
                 bool(it.get("unmapped")), it.get("carrier_code") or "", it.get("carrier_name") or "",
+                it.get("unit_price"), it.get("option_price"), it.get("payment_price"),
             )
             count += 1
         return count
+
+    # ------------------------------------------------------------ 가격 동기화(카페24 읽기 전용 → DB)
+    async def apply_item_prices(self, rows: list[dict[str, Any]]) -> int:
+        """fc_items.current_price·price_synced_at 일괄 반영(cafe24_variant_code 매칭)."""
+        if not rows:
+            return 0
+        payload = json.dumps(rows, ensure_ascii=False, default=str)
+        row = await self.pool.fetchrow(
+            """
+            with src as (
+              select x.cafe24_variant_code, x.current_price
+                from jsonb_to_recordset($1::jsonb) as x(cafe24_variant_code text, current_price numeric)
+            ), upd as (
+              update public.fc_items i
+                 set current_price = s.current_price,
+                     price_synced_at = now(),
+                     updated_at = now()
+                from src s
+               where i.cafe24_variant_code = s.cafe24_variant_code
+              returning 1
+            )
+            select count(*)::int as updated from upd
+            """,
+            payload,
+        )
+        return int(row["updated"] or 0) if row else 0
+
+    async def update_order_item_prices(self, order_id: str, items: list[dict[str, Any]]) -> int:
+        """fc_order_items 의 당시 가격(unit_price·option_price·payment_price) 백필."""
+        if not items:
+            return 0
+        payload = json.dumps(items, ensure_ascii=False, default=str)
+        row = await self.pool.fetchrow(
+            """
+            with src as (
+              select x.order_item_id, x.unit_price, x.option_price, x.payment_price
+                from jsonb_to_recordset($1::jsonb) as x(
+                  order_item_id text, unit_price numeric, option_price numeric, payment_price numeric)
+            ), upd as (
+              update public.fc_order_items oi
+                 set unit_price = coalesce(s.unit_price, oi.unit_price),
+                     option_price = coalesce(s.option_price, oi.option_price),
+                     payment_price = coalesce(s.payment_price, oi.payment_price),
+                     updated_at = now()
+                from src s
+               where oi.order_item_id = s.order_item_id
+                 and oi.order_id = $2
+              returning 1
+            )
+            select count(*)::int as updated from upd
+            """,
+            payload, order_id,
+        )
+        return int(row["updated"] or 0) if row else 0
 
     # ------------------------------------------------------------ RPC helpers
     async def rpc(self, fn: str, *args: Any) -> Any:

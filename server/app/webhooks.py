@@ -33,6 +33,7 @@ async def health(request: Request) -> JSONResponse:
     outbox_worker = getattr(st, "outbox_worker", None)
     dispatch = getattr(st, "dispatch", None)
     auto_delivered = getattr(st, "cafe24_auto_delivered", None)
+    price_sync = getattr(st, "price_sync", None)
     dispatch_queue: dict = {}
     try:
         row = await st.repo.pool.fetchrow(
@@ -103,6 +104,12 @@ async def health(request: Request) -> JSONResponse:
             "dry_run": bool(getattr(auto_delivered, "dry_run", True)),
             "last_run": auto_delivered.last_run.isoformat() if auto_delivered is not None and auto_delivered.last_run else None,
             "last_summary": auto_delivered.last_summary if auto_delivered is not None else {},
+        },
+        "price_sync": {
+            "enabled": price_sync is not None,
+            "interval_sec": int(getattr(settings, "fc_price_sync_interval_sec", 86400)),
+            "last_run": price_sync.last_run.isoformat() if price_sync is not None and price_sync.last_run else None,
+            "last_summary": price_sync.last_summary if price_sync is not None else {},
         },
         "fc_merge_auto": settings.fc_merge_auto,
         "fc_cutoff_hour": settings.fc_cutoff_hour,

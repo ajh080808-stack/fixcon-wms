@@ -10,6 +10,7 @@
   return-sync        5분(첫 60초 뒤)    반품 클레임 → fc_return_queue
   cafe24-auto-delivered 30분(기본 OFF)  N30 → N40 자동 배송완료
   reconcile-daily    매일 03:30          시리얼 ↔ 카운터 ↔ 박스 바인딩 대조(읽기 전용)
+  price-sync         매일 1회(기본 15분 뒤)  카페24 읽기 전용 가격 동기화(현재 판매가 + 주문 당시 가격 백필)
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from .models import LogEntry
 from .notify import Alerter
 from .outbox import StockOutboxWorker
 from .pollers import Cafe24Poller
+from .price_sync import PriceSyncWorker
 from .reconcile import ReconcileWorker
 from .return_sync import ReturnSyncWorker
 from .webhooks import router
@@ -39,7 +41,7 @@ from .wms_api import router as wms_router
 
 log = logging.getLogger("fixcon.main")
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def create_app(
@@ -90,6 +92,7 @@ def create_app(
     app.state.dispatch_retry = None
     app.state.return_sync = None
     app.state.reconcile = None
+    app.state.price_sync = None
     app.state.cafe24_auto_delivered = None
     app.state.cafe24_client = None
 
@@ -139,6 +142,8 @@ def create_app(
         app.state.return_sync = return_sync
         reconcile = ReconcileWorker(app.state.repo, settings, alerter=alerter)
         app.state.reconcile = reconcile
+        price_sync = PriceSyncWorker(cafe24_client, app.state.repo, settings, alerter=alerter) if cafe24_client else None
+        app.state.price_sync = price_sync
         auto_delivered = (
             Cafe24AutoDelivered(cafe24_client, app.state.repo, settings, http=client, alerter=alerter)
             if cafe24_client is not None else None
@@ -165,6 +170,9 @@ def create_app(
                     started.append("cafe24-auto-delivered")
             tasks.append(asyncio.create_task(reconcile.run(), name="reconcile-daily"))
             started.append("reconcile-daily")
+            if price_sync is not None:
+                tasks.append(asyncio.create_task(price_sync.run(), name="price-sync"))
+                started.append("price-sync")
         app.state.tasks = tasks
         app.state.workers_started = started
         if not started:
@@ -186,7 +194,7 @@ def create_app(
                 if worker is not None and hasattr(worker, "stop"):
                     with contextlib.suppress(Exception):
                         await worker.stop()
-            for worker in (outbox_worker, dispatch_retry, return_sync, reconcile):
+            for worker in (outbox_worker, dispatch_retry, return_sync, reconcile, price_sync):
                 if worker is not None and hasattr(worker, "stop"):
                     with contextlib.suppress(Exception):
                         await worker.stop()

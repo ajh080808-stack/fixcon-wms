@@ -8,4 +8,5 @@ import './categories-test.mjs';
 import './cancel-test.mjs';
 import './scanner-test.mjs';
 import './bulk-label-test.mjs';
+import './preprint-test.mjs';
 console.log('ALL NODE TESTS PASSED');

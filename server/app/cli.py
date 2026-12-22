@@ -5,6 +5,8 @@
   python -m app.cli initial-load --snapshot <json> --dry-run
   python -m app.cli initial-load --snapshot <json> --apply [--batch 200]
   python -m app.cli sync-images   # 카페24 상품 대표 썸네일 → fc_items.image_url (GET 읽기 전용)
+  python -m app.cli sync-prices   # 카페24 현재 판매가(상품 price + 옵션 additional_amount) → fc_items.current_price (GET 읽기 전용)
+  python -m app.cli backfill-order-prices [--all] [--limit N]  # 기존 주문 품목 당시 가격 → fc_order_items (GET 읽기 전용)
 """
 from __future__ import annotations
 
@@ -41,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     p_load.add_argument("--batch", type=int, default=200)
 
     sub.add_parser("sync-images", help="카페24 상품 대표 썸네일 URL 을 fc_items.image_url 로 반영")
+    sub.add_parser("sync-prices", help="카페24 현재 판매가 → fc_items.current_price 반영(읽기 전용)")
+    p_bop = sub.add_parser("backfill-order-prices", help="기존 주문 품목의 당시 가격 → fc_order_items 반영(읽기 전용)")
+    p_bop.add_argument("--all", action="store_true", help="가격이 이미 있는 주문도 다시 읽어 갱신")
+    p_bop.add_argument("--limit", type=int, default=None, help="최대 주문 건수")
     p_rc = sub.add_parser("recheck-active", help="활성 주문 카페24 상태 즉시 재조회·자동 마감")
     p_rc.add_argument("--limit", type=int, default=100)
 
@@ -53,6 +59,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "sync-images":
         res = asyncio.run(sync_item_images())
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0
+
+    if args.cmd == "sync-prices":
+        res = asyncio.run(sync_prices())
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0
+
+    if args.cmd == "backfill-order-prices":
+        res = asyncio.run(backfill_order_prices_cli(only_missing=not args.all, limit=args.limit))
         print(json.dumps(res, ensure_ascii=False, indent=1))
         return 0
 
@@ -164,6 +180,50 @@ async def recheck_active_orders(limit: int = 100) -> dict:
             ledger = Ledger(repo, settings)
             poller = Cafe24Poller(client, ledger, repo, settings)
             return await poller.recheck_active(force=True, limit=limit)
+    finally:
+        await repo.close()
+
+
+async def sync_prices() -> dict:
+    """카페24 GET /products?embed=variants → fc_items.current_price (읽기 전용)."""
+    import httpx
+
+    from .channels.cafe24 import Cafe24Auth, Cafe24Client
+    from .config import load_settings
+    from .db.postgres import PgRepository
+    from .price_sync import sync_item_prices
+
+    settings = load_settings("/opt/fixcon-sync/server/.env")
+    repo = PgRepository(settings.database_url)
+    await repo.connect()
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as http:
+            auth = Cafe24Auth(settings.cafe24, http, repo)
+            await auth.load()
+            client = Cafe24Client(settings.cafe24, http, auth)
+            return await sync_item_prices(client, repo)
+    finally:
+        await repo.close()
+
+
+async def backfill_order_prices_cli(*, only_missing: bool = True, limit: int | None = None) -> dict:
+    """기존 주문을 카페24 GET /orders/{id} 로 다시 읽어 fc_order_items 가격 백필(읽기 전용)."""
+    import httpx
+
+    from .channels.cafe24 import Cafe24Auth, Cafe24Client
+    from .config import load_settings
+    from .db.postgres import PgRepository
+    from .price_sync import backfill_order_prices
+
+    settings = load_settings("/opt/fixcon-sync/server/.env")
+    repo = PgRepository(settings.database_url)
+    await repo.connect()
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as http:
+            auth = Cafe24Auth(settings.cafe24, http, repo)
+            await auth.load()
+            client = Cafe24Client(settings.cafe24, http, auth)
+            return await backfill_order_prices(client, repo, only_missing=only_missing, limit=limit)
     finally:
         await repo.close()
 

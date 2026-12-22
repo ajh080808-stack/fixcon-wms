@@ -211,3 +211,116 @@ export function newBulkRequestKey(now, rand) {
   const r = rand == null ? Math.random().toString(36).slice(2, 10) : String(rand);
   return 'bulk-' + t.toString(36) + '-' + r;
 }
+
+/* =====================================================================
+   예비 스티커(PREPRINTED) 발급 도우미 (순수 함수)
+   - 재고 수량(unlabeled·in_stock·boxed·reserved)을 1도 바꾸지 않는 “미리 뽑아 두는 스티커”.
+   - 단위: 품목당 A4 1장(280매, 기본) / 2장(560매) / 1매씩 직접 입력(품목별 수량).
+   - 280/560 모드는 1품목 = 1배치(1품목 = 1장=280칸 …)로 쪼개고,
+     직접 입력 모드는 한 배치 최대 2,800매·500품목으로 묶는다(RPC 안전 한도).
+   ===================================================================== */
+export const PP_PER_SHEET = 280;
+export const PP_MAX_BATCH_QTY = 2800;
+export const PP_MAX_BATCH_ITEMS = 500;
+export const PP_UNITS = [
+  { id: '280', label: '품목당 A4 1장 (280매)', qty: 280, pages: 1 },
+  { id: '560', label: '품목당 2장 (560매)', qty: 560, pages: 2 },
+  { id: 'direct', label: '1매씩 직접 입력', qty: 0, pages: 0 }
+];
+export const PP_UNIT_DEFAULT = '280';
+
+export function ppUnitInfo(unitId) {
+  return PP_UNITS.find((u) => u.id === unitId) || PP_UNITS[0];
+}
+
+export function clampPreprintQty(value) {
+  let n = Math.floor(Number(value));
+  if (!isFinite(n) || n < 1) n = 1;
+  if (n > PP_MAX_BATCH_QTY) n = PP_MAX_BATCH_QTY;
+  return n;
+}
+
+/* 예비 스티커 목록 필터 — 재고 유무와 상관없이 분류·검색어만으로 거른다(전체 2,776품목). */
+export function preprintFilterRows(stockView, filter, catIndex) {
+  return bulkFilterRows(stockView, { ...(filter || {}), onlyUnlabeled: false }, catIndex);
+}
+
+/* 직접 입력 모드의 품목별 수량(1 ~ 2,800). qtyMap 에 없으면 1. */
+export function preprintRowQty(sku, unitId, qtyMap) {
+  const u = ppUnitInfo(unitId);
+  if (u.qty > 0) return u.qty;
+  const raw = qtyMap && qtyMap[sku] != null ? qtyMap[sku] : 1;
+  return clampPreprintQty(raw);
+}
+
+/* 배치 계획: items [{sku, qty}] → [{index, items, total, itemCount, pages}] */
+export function planPreprintBatches(items, opts) {
+  const o = opts || {};
+  const maxQty = Math.min(PP_MAX_BATCH_QTY, Math.max(1, Math.floor(Number(o.maxQty) || PP_MAX_BATCH_QTY)));
+  const maxItems = Math.max(1, Math.min(PP_MAX_BATCH_ITEMS, Math.floor(Number(o.maxItems) || PP_MAX_BATCH_ITEMS)));
+  const out = [];
+  let cur = { items: [], total: 0 };
+  const flush = () => {
+    if (!cur.items.length) return;
+    out.push({
+      index: out.length + 1,
+      items: cur.items,
+      total: cur.total,
+      itemCount: cur.items.length,
+      pages: Math.max(1, Math.ceil(cur.total / PP_PER_SHEET))
+    });
+    cur = { items: [], total: 0 };
+  };
+  for (const it of items || []) {
+    if (!it || !it.sku) continue;
+    let qty = clampPreprintQty(it.qty);
+    while (qty > 0) {
+      const room = maxQty - cur.total;
+      if (cur.items.length >= maxItems || room <= 0) flush();
+      const take = Math.min(qty, maxQty - cur.total);
+      cur.items.push({ sku: it.sku, qty: take });
+      cur.total += take;
+      qty -= take;
+      if (cur.total >= maxQty) flush();
+    }
+  }
+  flush();
+  return out;
+}
+
+/* 선택한 품목·단위 → 예비 스티커 배치 목록(DB 쓰기 0, 브라우저 메모리·localStorage 큐용). */
+export function buildPreprintQueueBatches(rows, selected, qtyMap, unitId) {
+  const sel = selected instanceof Set ? selected : new Set(selected || []);
+  const unit = ppUnitInfo(unitId);
+  const picked = (rows || []).filter((r) => r && sel.has(r.sku)).sort((a, b) => String(a.sku).localeCompare(String(b.sku)));
+  if (unit.qty > 0) {
+    return picked.map((r, i) => ({
+      index: i + 1, items: [{ sku: r.sku, qty: unit.qty }], total: unit.qty, itemCount: 1, pages: unit.pages
+    }));
+  }
+  const items = picked.map((r) => ({ sku: r.sku, qty: preprintRowQty(r.sku, unitId, qtyMap) }));
+  return planPreprintBatches(items, { maxQty: PP_MAX_BATCH_QTY, maxItems: PP_MAX_BATCH_ITEMS });
+}
+
+/* 실시간 요약. */
+export function preprintSummary(rows, selected, qtyMap, unitId) {
+  const batches = buildPreprintQueueBatches(rows, selected, qtyMap, unitId);
+  const total = batches.reduce((a, b) => a + b.total, 0);
+  const itemCount = new Set(batches.flatMap((b) => b.items.map((x) => x.sku))).size;
+  return {
+    unit: ppUnitInfo(unitId),
+    batches,
+    batchCount: batches.length,
+    count: itemCount,
+    total,
+    perSheet: PP_PER_SHEET,
+    actionable: batches.length > 0
+  };
+}
+
+/* 예비 스티커 RPC 멱등 키. */
+export function newPreprintRequestKey(now, rand) {
+  const t = now == null ? Date.now() : Number(now);
+  const r = rand == null ? Math.random().toString(36).slice(2, 10) : String(rand);
+  return 'pp-' + t.toString(36) + '-' + r;
+}

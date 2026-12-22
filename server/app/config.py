@@ -127,6 +127,10 @@ class Settings:
     fc_active_recheck_limit: int = 20
     fc_active_recheck_stale_sec: int = 300
 
+    # v0.6.0(007): 현재 판매가·주문 당시 가격 동기화(카페24 읽기 전용) — 기본 일 1회
+    fc_price_sync_interval_sec: int = 86400
+    fc_price_sync_initial_delay_sec: int = 900
+
     # 합포장·마감시각 (v1 호환 값 · v2 는 자동 합포장을 쓰지 않는다)
     fc_merge_auto: bool = False
     fc_cutoff_hour: int = 19
@@ -211,6 +215,8 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         fc_active_recheck_interval_sec=_env_int("FC_ACTIVE_RECHECK_INTERVAL_SEC", 300),
         fc_active_recheck_limit=_env_int("FC_ACTIVE_RECHECK_LIMIT", 20),
         fc_active_recheck_stale_sec=_env_int("FC_ACTIVE_RECHECK_STALE_SEC", 300),
+        fc_price_sync_interval_sec=_env_int("FC_PRICE_SYNC_INTERVAL_SEC", 86400),
+        fc_price_sync_initial_delay_sec=_env_int("FC_PRICE_SYNC_INITIAL_DELAY_SEC", 900),
         fc_merge_auto=_env_bool("FC_MERGE_AUTO", False),
         fc_cutoff_hour=_env_int("FC_CUTOFF_HOUR", 19),
         cafe24=cafe24,

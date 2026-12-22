@@ -18,7 +18,9 @@ import { installGlobalScanner, classifyScan } from './lib/scanner.js';
 import {
   clampIssueQty, clampSplitQty, bulkFilterRows, bulkSummary, presetShortName, stockFilterToBulk, newBulkRequestKey,
   splitBulkQueue, queueBatchToRpcItems, perPageFor,
-  BULK_HARD_MAX, BULK_MAX_ITEMS, BULK_SPLIT_OPTIONS, BULK_SPLIT_DEFAULT, BULK_SPLIT_LABELS
+  BULK_HARD_MAX, BULK_MAX_ITEMS, BULK_SPLIT_OPTIONS, BULK_SPLIT_DEFAULT, BULK_SPLIT_LABELS,
+  PP_UNITS, PP_UNIT_DEFAULT, ppUnitInfo, clampPreprintQty, preprintFilterRows, preprintRowQty,
+  planPreprintBatches, buildPreprintQueueBatches, preprintSummary, newPreprintRequestKey
 } from './lib/bulklabel.js';
 
 const CFG = window.FIXCON_CONFIG || {};
@@ -177,6 +179,7 @@ const state = {
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
+  preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', unit: PP_UNIT_DEFAULT, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
   retCard: null, accounts: [], health: null,
   knownOrders: new Set(), knownReady: false,
@@ -650,6 +653,7 @@ function populateCategorySelects() {
   renderCategoryCascade('in', state.in);
   renderCategoryCascade('stock', state.stock);
   renderCategoryCascade('bulk', state.bulk);
+  renderCategoryCascade('pp', state.preprint);
   const parts = Array.from(new Set(state.items.map((i) => i.part_group).filter(Boolean))).sort();
   const partEl = $('#stockPart');
   if (partEl) {
@@ -2064,8 +2068,8 @@ function renderStock() {
   $('#stockCount').textContent = rows.length + '개 품목';
   renderPager($('#stockPager'), state.stock.page, pages, (p) => { state.stock.page = p; renderStock(); });
 }
-const SERIAL_STATUS_KO = { IN_STOCK: '창고재고', RESERVED: '출고 대기(피킹)', SHIPPED: '출고됨', RETURNED: '반품 도착', DISCARDED: '폐기', VOID: '무효' };
-const SERIAL_STATUS_CLS = { IN_STOCK: 'ok', RESERVED: 'blue', SHIPPED: 'gray', RETURNED: 'warn', DISCARDED: 'err', VOID: 'gray' };
+const SERIAL_STATUS_KO = { IN_STOCK: '재고', RESERVED: '피킹됨', SHIPPED: '출고완료', RETURNED: '반품됨', DISCARDED: '폐기', VOID: '무효', PREPRINTED: '예비(미사용)' };
+const SERIAL_STATUS_CLS = { IN_STOCK: 'ok', RESERVED: 'blue', SHIPPED: 'gray', RETURNED: 'warn', DISCARDED: 'err', VOID: 'gray', PREPRINTED: 'purple' };
 
 async function openStockDetail(sku) {
   const s = state.stockMap.get(sku);
@@ -2256,6 +2260,7 @@ function openPrinterForBatch(batchId, rows, o) {
     title: o.title || ('고유번호 라벨 · 배치 #' + batchId),
     confirmText: '인쇄 완료 확인',
     lockBoundary: !!o.lockBoundary, boundary: o.lockBoundary ? false : o.boundary,
+    pageHeader: o.pageHeader != null ? !!o.pageHeader : undefined,
     preview: !!o.preview, onChange: o.onChange, onClose: o.onClose,
     onConfirm: async () => {
       await rpc('fc_label_batch_confirm', { p_batch_id: batchId });
@@ -2302,12 +2307,15 @@ function openLabelPreview(opts) {
 async function loadLabels() {
   ensureLabelBatchHandlers();
   ensureBulkQueueLoaded();
+  ensurePreprintQueueLoaded();
   state.loaded.labels = true;
   await refreshCoreStock();
   await Promise.all([loadUnprinted(), loadBatches(), loadAuditPending()]);
   renderConvProgress(); renderConvTable();
   renderBulkLabels({ sync: true });
   renderBulkQueue();
+  renderPreprintTable({ sync: true });
+  renderPreprintQueue();
 }
 async function loadUnprinted() {
   const serials = await fetchAll('fc_serials', 'serial_no,sku,status,received_at,label_printed_at', {
@@ -2367,10 +2375,12 @@ function ensureLabelBatchHandlers() {
         const batchId = Number(reopenBtn.dataset.batchReopen);
         const info = await batchInfoFor(batchId);
         const rows = await batchRowsFor(batchId);
+        const isPre = !!(info && info.kind === 'PREPRINTED');
         printer.open(rows, {
           preset: (info && info.preset) || reopenBtn.dataset.preset || 'ILABEL880',
           startSlot: Number((info && info.start_cell) || 1),
           title: '라벨 배치 #' + batchId, confirmText: '인쇄 완료 확인',
+          pageHeader: isPre || undefined, boundary: isPre ? false : undefined,
           onConfirm: async () => { await rpc('fc_label_batch_confirm', { p_batch_id: batchId }); toast('인쇄 완료로 기록했습니다', 'ok'); await Promise.all([loadBatches(), loadUnprinted()]); }
         });
       } else if (pagesBtn) {
@@ -2379,15 +2389,19 @@ function ensureLabelBatchHandlers() {
         const info = await batchInfoFor(batchId);
         const rows = await batchRowsFor(batchId);
         if (!rows.length) { toast('배치 #' + batchId + '의 고유번호가 없습니다', 'err'); return; }
+        const isPre = !!(info && info.kind === 'PREPRINTED');
         printer.open(rows, {
           preset: (info && info.preset) || pagesBtn.dataset.preset || 'ILABEL880',
           startSlot: Number((info && info.start_cell) || 1),
-          title: '라벨 배치 #' + batchId + ' 다시 인쇄 · 페이지 선택'
+          title: '라벨 배치 #' + batchId + ' 다시 인쇄 · 페이지 선택',
+          pageHeader: isPre || undefined, boundary: isPre ? false : undefined
         });
       } else if (reprintBtn) {
         const batchId = Number(reprintBtn.dataset.batchReprint);
+        const info = await batchInfoFor(batchId);
         const rows = await batchRowsFor(batchId);
-        await printSerialsFlow(rows, { preset: reprintBtn.dataset.preset || $('#lblPreset').value, kind: 'REPRINT', title: '재출력 (원 배치 #' + batchId + ')' });
+        const isPre = !!(info && info.kind === 'PREPRINTED');
+        await printSerialsFlow(rows, { preset: reprintBtn.dataset.preset || $('#lblPreset').value, kind: 'REPRINT', title: '재출력 (원 배치 #' + batchId + ')', pageHeader: isPre || undefined, boundary: isPre ? false : undefined });
       }
     } catch (err) { toast(err.message, 'err', 3800); if (confirmBtn) confirmBtn.disabled = false; if (attachBtn) attachBtn.disabled = false; }
   });
@@ -2418,8 +2432,9 @@ async function loadBatches() {
   rows.forEach((r) => { (state.labels.batchRows[r.batch_id] = state.labels.batchRows[r.batch_id] || []).push(r); });
   renderBatches();
   await syncQueueStatuses();
+  try { await syncPreprintQueueStatuses(); } catch (e) {}
 }
-const BATCH_KIND_KO = { RECEIVE: '입고', INITIAL_BULK: '초기 벌크', JIT: '즉석 발급', REPRINT: '재출력' };
+const BATCH_KIND_KO = { RECEIVE: '입고', INITIAL_BULK: '초기 벌크', JIT: '즉석 발급', REPRINT: '재출력', PREPRINTED: '예비 스티커' };
 const BATCH_STATUS_KO = { CREATED: '인쇄 전', PRINTED: '인쇄 완료', ATTACHED: '부착 완료', CANCELED: '취소' };
 function renderBatches() {
   const wrap = $('#batchList');
@@ -2431,7 +2446,7 @@ function renderBatches() {
     const actions = [];
     if (b.status === 'CREATED') actions.push('<button class="btn small primary" type="button" data-batch-reopen="' + b.batch_id + '" data-preset="' + esc(b.preset) + '">열어서 인쇄</button>');
     if (b.status === 'CREATED') actions.push('<button class="btn small" type="button" data-batch-confirm="' + b.batch_id + '">인쇄 완료 확인</button>');
-    if (b.status === 'PRINTED') actions.push('<button class="btn small primary" type="button" data-batch-attach="' + b.batch_id + '">부착 완료</button>');
+    if (b.status === 'PRINTED' && b.kind !== 'PREPRINTED') actions.push('<button class="btn small primary" type="button" data-batch-attach="' + b.batch_id + '">부착 완료</button>');
     if (b.status === 'PRINTED' || b.status === 'ATTACHED') actions.push('<button class="btn small" type="button" data-batch-pages="' + b.batch_id + '" data-preset="' + esc(b.preset) + '" title="고유번호를 새로 만들지 않고 기존 배치를 열어 특정 페이지만 다시 뽑습니다">페이지 골라 재인쇄</button>');
     if (b.status === 'PRINTED' || b.status === 'ATTACHED') actions.push('<button class="btn small ghost" type="button" data-batch-reprint="' + b.batch_id + '" data-preset="' + esc(b.preset) + '">재출력</button>');
     return '<div class="batch-row"><div class="b-main"><b>#' + b.batch_id + '</b> ' + esc(BATCH_KIND_KO[b.kind] || b.kind) + ' · ' + esc(b.preset) + ' · ' + (b.cell_count || 0) + '매 ' +
@@ -3004,17 +3019,329 @@ async function actBulkIssue() {
 }
 
 /* =====================================================================
+   5-B. 예비 스티커 발급·인쇄 (PREPRINTED · 재고 수량 무변경)
+   ===================================================================== */
+const PP_QUEUE_KEY = 'fixcon.preprint.queue.v1';
+const PP_QUEUE_PAGE_SIZE = 60;
+let ppQueueLoaded = false;
+
+function ppUnit() {
+  const sel = $('#ppUnit');
+  const raw = sel && sel.options.length && sel.value ? sel.value : (state.preprint.unit || PP_UNIT_DEFAULT);
+  return ppUnitInfo(raw).id;
+}
+function ppFilteredRows() {
+  return preprintFilterRows(state.stockView, state.preprint, state.catIndex);
+}
+function ppSummaryNow() {
+  return preprintSummary(ppFilteredRows(), state.preprint.selected, state.preprint.qty, ppUnit());
+}
+function loadPreprintQueue() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PP_QUEUE_KEY) || 'null');
+    state.preprint.queue = (raw && Array.isArray(raw.batches) && raw.batches.length) ? raw : null;
+  } catch (e) { state.preprint.queue = null; }
+  return state.preprint.queue;
+}
+function ensurePreprintQueueLoaded() {
+  if (ppQueueLoaded) return;
+  ppQueueLoaded = true;
+  loadPreprintQueue();
+}
+function savePreprintQueue() {
+  try {
+    if (state.preprint.queue) localStorage.setItem(PP_QUEUE_KEY, JSON.stringify(state.preprint.queue));
+    else localStorage.removeItem(PP_QUEUE_KEY);
+  } catch (e) {}
+}
+function syncPpFilterInputs() {
+  renderCategoryCascade('pp', state.preprint);
+  const s = $('#ppSearch'); if (s && document.activeElement !== s) s.value = state.preprint.search || '';
+  const u = $('#ppUnit'); if (u && u.options.length) u.value = ppUnit();
+}
+function updatePpSummary() {
+  const el = $('#ppSummary'); const btn = $('#btnPpQueue'); const note = $('#ppGuardNote');
+  const unit = ppUnit();
+  const sum = ppSummaryNow();
+  let text = '';
+  if (unit === '280') text = '선택 ' + fmtNum(sum.count) + '품목 → ' + fmtNum(sum.batchCount) + '개 배치 (1품목 = 1장 = 280칸)';
+  else if (unit === '560') text = '선택 ' + fmtNum(sum.count) + '품목 → ' + fmtNum(sum.batchCount) + '개 배치 (1품목 = 2장 = 560매)';
+  else text = '선택 ' + fmtNum(sum.count) + '품목 · 총 ' + fmtNum(sum.total) + '매 → ' + fmtNum(sum.batchCount) + '개 배치 (배치당 최대 2,800매 · 500품목)';
+  if (el) el.textContent = text;
+  if (note) {
+    note.hidden = false;
+    note.className = 'bulk-guard info';
+    note.textContent = '현재 재고는 1도 바뀌지 않습니다 — 예비 스티커만 미리 발급합니다. 버튼을 누르면 DB에 쓰지 않고 대기 큐 카드만 만들고, 각 카드의 [이 배치 발급 + 미리보기]로 한 배치씩 발급·인쇄합니다.';
+  }
+  if (btn) {
+    btn.disabled = !sum.actionable || !!state.preprint.issuing;
+    btn.textContent = sum.batchCount ? ('예비 스티커 대기 큐 만들기 (' + fmtNum(sum.batchCount) + '개 배치 · DB 쓰기 0)') : '예비 스티커 대기 큐 만들기';
+  }
+  return sum;
+}
+function renderPreprintTable(opts) {
+  const o = opts || {};
+  const tbl = $('#ppTable');
+  if (!tbl) return;
+  if (o.sync) syncPpFilterInputs();
+  const rows = ppFilteredRows();
+  const unit = ppUnit();
+  const sel = state.preprint.selected;
+  Array.from(sel).forEach((sku) => { if (!state.stockMap.has(sku)) sel.delete(sku); });
+  const countEl = $('#ppListCount');
+  if (countEl) countEl.textContent = fmtNum(rows.length) + '품목 (전체 재고 기준)';
+  const pages = Math.max(1, Math.ceil(rows.length / BULK_PAGE_SIZE));
+  state.preprint.page = Math.min(Math.max(1, state.preprint.page), pages);
+  const pageRows = rows.slice((state.preprint.page - 1) * BULK_PAGE_SIZE, state.preprint.page * BULK_PAGE_SIZE);
+  tbl.innerHTML = '<thead><tr><th style="width:40px">선택</th><th style="width:52px">사진</th><th>SKU</th><th>품목명 · 옵션</th><th>현재 재고</th><th>발급 매수</th></tr></thead><tbody>' +
+    (pageRows.length ? pageRows.map((s) => {
+      const checked = sel.has(s.sku);
+      const qtyCell = unit === 'direct'
+        ? '<input class="input mono bulk-qty" type="number" min="1" max="2800" step="1" value="' + preprintRowQty(s.sku, 'direct', state.preprint.qty) + '" data-pp-qty="' + esc(s.sku) + '" aria-label="' + esc(s.sku) + ' 예비 매수" />'
+        : '<b class="mono">' + fmtNum(ppUnitInfo(unit).qty) + '매</b> <span class="dim small">' + (unit === '560' ? '2장' : '1장') + '</span>';
+      return '<tr data-pp-sku="' + esc(s.sku) + '"' + (checked ? ' class="bulk-row-on"' : '') + '>' +
+        '<td><input type="checkbox" data-pp-check="' + esc(s.sku) + '"' + (checked ? ' checked' : '') + ' aria-label="' + esc(s.sku) + ' 선택" /></td>' +
+        '<td>' + thumbHtml(s.sku, 'sm') + '</td>' +
+        '<td class="mono small">' + esc(s.sku) + '</td>' +
+        '<td><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div><div class="dim small">' + esc(s.option_name || '') + '</div></td>' +
+        '<td class="mono">' + fmtNum(s.physical_qty) + '</td>' +
+        '<td>' + qtyCell + '</td></tr>';
+    }).join('') : '<tr><td colspan="6" class="dim">조건에 맞는 품목이 없습니다. 분류를 넓히거나 검색어를 지워 보세요.</td></tr>') + '</tbody>';
+  renderPager($('#ppPager'), state.preprint.page, pages, (p) => { state.preprint.page = p; renderPreprintTable(); });
+  updatePpSummary();
+}
+function buildPreprintQueueFromSelection() {
+  const unit = ppUnit();
+  const batches = buildPreprintQueueBatches(ppFilteredRows(), state.preprint.selected, state.preprint.qty, unit);
+  if (!batches.length) { toast('예비 스티커로 뽑을 품목을 체크하세요', 'err'); return null; }
+  const queue = {
+    v: 1, createdAt: Date.now(), unit, preset: 'ILABEL880', format: 'qr', boundary: false, pageHeader: true,
+    totalQty: batches.reduce((a, b) => a + b.total, 0),
+    batches: batches.map((b) => ({
+      index: b.index, items: b.items, total: b.total, itemCount: b.itemCount, pages: b.pages,
+      status: 'pending', batchId: null, requestKey: newPreprintRequestKey(), error: ''
+    }))
+  };
+  state.preprint.queue = queue;
+  state.preprint.queuePage = 1;
+  savePreprintQueue();
+  state.preprint.selected.clear();
+  state.preprint.qty = {};
+  renderPreprintTable();
+  renderPreprintQueue();
+  const st = $('#ppStatus');
+  if (st) st.textContent = '예비 스티커 대기 큐 ' + fmtNum(batches.length) + '개 배치를 만들었습니다 (DB 쓰기 0) — 배치 1부터 [이 배치 발급 + 미리보기]를 누르세요';
+  toast(fmtNum(queue.totalQty) + '매를 ' + fmtNum(batches.length) + '개 배치로 나눴습니다 · 재고 수량은 그대로입니다', 'ok', 3400);
+  const panel = $('#ppQueuePanel'); if (panel && panel.scrollIntoView) { try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+  return queue;
+}
+function ppQueueStatusKo(st) { return st === 'printed' ? '인쇄 완료' : st === 'issued' ? '발급됨' : st === 'failed' ? '발급 실패' : '대기'; }
+function ppQueueStatusCls(st) { return st === 'printed' ? 'ok' : st === 'issued' ? 'warn' : st === 'failed' ? 'err' : 'gray'; }
+function ppPendingAfter(index) {
+  const q = state.preprint.queue; if (!q) return null;
+  return q.batches.find((x) => x.index > (index || 0) && (x.status === 'pending' || x.status === 'failed')) || null;
+}
+function renderPreprintQueue() {
+  const panel = $('#ppQueuePanel'); const list = $('#ppQueueList'); const pager = $('#ppQueuePager');
+  if (!panel || !list) return;
+  const q = state.preprint.queue;
+  if (!q || !Array.isArray(q.batches) || !q.batches.length) { panel.hidden = true; list.innerHTML = ''; if (pager) pager.innerHTML = ''; return; }
+  panel.hidden = false;
+  const total = q.batches.length;
+  const done = q.batches.filter((b) => b.status === 'printed').length;
+  const issued = q.batches.filter((b) => b.status === 'issued').length;
+  const pending = q.batches.filter((b) => b.status === 'pending' || b.status === 'failed').length;
+  const info = $('#ppQueueInfo');
+  if (info) info.textContent = '총 ' + fmtNum(q.totalQty) + '매 · ' + fmtNum(total) + '개 배치 · 예비 스티커(PREPRINTED) · 재고 무변경 · 인쇄 완료 ' + done + ' / 발급됨 ' + issued + ' / 대기 ' + pending;
+  const hint = $('#ppQueueHint');
+  if (hint) {
+    hint.hidden = false;
+    if (done === total) hint.textContent = '예비 스티커 큐를 모두 마쳤습니다. 이미 발급된 예비 스티커는 [최근 라벨 배치]에서 페이지를 골라 다시 뽑거나, 피킹 화면에서 그 고유번호를 스캔해 바로 쓸 수 있습니다.';
+    else hint.textContent = '대기 중인 배치는 아직 발급하지 않았습니다(DB 쓰기 0). [이 배치 발급 + 미리보기]를 누르면 그 배치만 발급되고(최대 2,800매·500품목) 상단 품목 헤더가 들어간 라벨 미리보기가 열립니다. 미리보기 위 [인쇄 완료 → 다음 배치 열기]로 이어서 진행하세요.';
+  }
+  const pages = Math.max(1, Math.ceil(total / PP_QUEUE_PAGE_SIZE));
+  state.preprint.queuePage = Math.min(Math.max(1, state.preprint.queuePage || 1), pages);
+  const start = (state.preprint.queuePage - 1) * PP_QUEUE_PAGE_SIZE;
+  const pageBatches = q.batches.slice(start, start + PP_QUEUE_PAGE_SIZE);
+  list.innerHTML = pageBatches.map((b) => {
+    const first = b.items && b.items[0];
+    const meta = (b.itemCount === 1 && first)
+      ? ('<span class="mono">' + esc(first.sku) + '</span> · ' + esc(itemName(first.sku)) + ' · ' + fmtNum(b.total) + '매 (' + fmtNum(b.pages) + '장)')
+      : ((b.items || []).slice(0, 3).map((x) => esc(x.sku) + ' ' + fmtNum(x.qty) + '매').join(' · ') + (b.itemCount > 3 ? ' 외 ' + (b.itemCount - 3) + '품목' : ''));
+    let actions = '';
+    if (b.status === 'pending' || b.status === 'failed') {
+      actions = '<button class="btn small primary" type="button" data-ppq-issue="' + b.index + '"' + (state.preprint.issuing ? ' disabled' : '') + '>' + (b.status === 'failed' ? '다시 시도 · 이 배치 발급 + 미리보기' : '이 배치 발급 + 미리보기') + '</button>';
+    } else if (b.status === 'issued') {
+      actions = '<button class="btn small primary" type="button" data-ppq-open="' + b.index + '">미리보기 열기</button>';
+    } else if (b.status === 'printed') {
+      actions = '<button class="btn small" type="button" data-ppq-open="' + b.index + '">다시 열기 · 페이지 선택</button>';
+    }
+    return '<div class="queue-card st-' + esc(b.status || 'pending') + '" data-ppq-idx="' + b.index + '">' +
+      '<div class="qc-main">' +
+        '<div class="qc-title"><b>배치 ' + b.index + ' / ' + total + '</b>' +
+          '<span class="badge ' + ppQueueStatusCls(b.status) + '">' + esc(ppQueueStatusKo(b.status)) + '</span>' +
+          (b.batchId ? ' <span class="dim small mono">배치 #' + b.batchId + '</span>' : '') + '</div>' +
+        '<div class="qc-meta">' + meta + '</div>' +
+        (b.error ? '<div class="qc-error">' + esc(b.error) + '</div>' : '') +
+      '</div>' +
+      '<div class="qc-actions">' + actions + '</div></div>';
+  }).join('');
+  renderPager($('#ppQueuePager'), state.preprint.queuePage, pages, (p) => { state.preprint.queuePage = p; renderPreprintQueue(); });
+}
+async function syncPreprintQueueStatuses() {
+  const q = state.preprint.queue;
+  if (!q || !Array.isArray(q.batches)) return;
+  const ids = q.batches.filter((b) => b.batchId).map((b) => b.batchId);
+  if (!ids.length) return;
+  try {
+    const { data } = await sb.from('fc_label_batches').select('batch_id,status').in('batch_id', ids);
+    let changed = false;
+    (data || []).forEach((row) => {
+      const b = q.batches.find((x) => Number(x.batchId) === Number(row.batch_id));
+      if (!b) return;
+      if ((row.status === 'PRINTED' || row.status === 'ATTACHED') && b.status !== 'printed') { b.status = 'printed'; b.error = ''; changed = true; }
+      else if (row.status === 'CREATED' && b.status === 'pending') { b.status = 'issued'; changed = true; }
+    });
+    if (changed) { savePreprintQueue(); renderPreprintQueue(); }
+  } catch (e) {}
+}
+function ppRowsFromResult(res) {
+  if (res && Array.isArray(res.rows) && res.rows.length) return res.rows.map((r) => labelRowFromSerial(r.serial_no, r.sku));
+  const serials = (res && res.serials) || [];
+  return serials.map((sn) => labelRowFromSerial(sn, ''));
+}
+async function confirmPreprintQueueBatch(b) {
+  const q = state.preprint.queue;
+  if (!q || !b || !b.batchId) return true;
+  if (b.status === 'printed') return true;
+  await rpc('fc_label_batch_confirm', { p_batch_id: b.batchId });
+  b.status = 'printed';
+  b.error = '';
+  savePreprintQueue();
+  const remaining = q.batches.filter((x) => x.status === 'pending' || x.status === 'failed').length;
+  toast(remaining ? ('예비 스티커 배치 ' + b.index + '/' + q.batches.length + ' 인쇄 완료 · 다음 배치 ' + remaining + '개 대기') : ('예비 스티커 큐를 모두 마쳤습니다 · 배치 ' + q.batches.length + '개 인쇄 완료'), 'ok', 3400);
+  renderPreprintQueue();
+  if (state.loaded.labels) { await loadBatches().catch(() => {}); }
+  return true;
+}
+function openPreprintBatchPrinter(b, rows) {
+  const q = state.preprint.queue;
+  if (!q) return;
+  const next = ppPendingAfter(b.index);
+  const nextLabel = next ? ('다음 배치 ' + next.index + '/' + q.batches.length + ' · ' + fmtNum(next.total) + '매') : '';
+  printer.open(rows, {
+    preset: 'ILABEL880', format: 'qr', startSlot: 1,
+    title: '예비 스티커 · 배치 ' + b.index + '/' + q.batches.length + ' · ' + fmtNum(b.total) + '매 (배치 #' + b.batchId + ')',
+    confirmText: '인쇄 완료 확인',
+    boundary: false, pageHeader: true,
+    nextLabel: next ? nextLabel : '',
+    onNext: next ? async () => {
+      await confirmPreprintQueueBatch(b);
+      const nx = ppPendingAfter(b.index);
+      if (!nx) return false;
+      const ok = await issuePreprintBatch(nx.index);
+      return ok === false ? false : true;
+    } : null,
+    onConfirm: async () => { await confirmPreprintQueueBatch(b); }
+  });
+}
+async function issuePreprintBatch(idx) {
+  const q = state.preprint.queue;
+  if (!q) return false;
+  const b = q.batches.find((x) => x.index === idx);
+  if (!b) return false;
+  if ((b.status === 'issued' || b.status === 'printed') && b.batchId) { await openPreprintBatch(idx); return true; }
+  if (state.preprint.issuing) return false;
+  state.preprint.issuing = true;
+  renderPreprintQueue();
+  const st = $('#ppStatus');
+  if (st) st.textContent = '예비 스티커 배치 ' + idx + '/' + q.batches.length + ' 발급 중… ' + fmtNum(b.total) + '매';
+  try {
+    if (!b.requestKey) b.requestKey = newPreprintRequestKey();
+    const res = await rpc('fc_preprint_generate_batch', {
+      p_items: b.items.map((x) => ({ sku: x.sku, qty: x.qty })), p_preset: 'ILABEL880', p_start_cell: 1,
+      p_note: '예비 스티커 ' + b.itemCount + '품목 ' + b.total + '매 (큐 ' + idx + '/' + q.batches.length + ')',
+      p_request_key: b.requestKey
+    });
+    b.batchId = Number(res.batch_id);
+    b.status = 'issued';
+    b.error = '';
+    b.qtyIssued = Number(res.qty || b.total);
+    savePreprintQueue();
+    playOk();
+    state.preprint.issuing = false;
+    if (state.loaded.labels) { await loadBatches().catch(() => {}); }
+    renderPreprintQueue();
+    const printRows = ppRowsFromResult(res);
+    state.preprint.queueRows = state.preprint.queueRows || {};
+    state.preprint.queueRows[b.batchId] = printRows;
+    if (st) st.textContent = '배치 #' + res.batch_id + ' · 예비 스티커 ' + fmtNum(b.qtyIssued) + '매 발급 완료 (큐 ' + idx + '/' + q.batches.length + ')' + (res.idempotent ? ' (기존 배치)' : '') + ' — 재고 수량은 그대로입니다';
+    toast('예비 스티커 배치 ' + idx + '/' + q.batches.length + ' · ' + fmtNum(b.qtyIssued) + '매 발급 완료 · 배치 #' + res.batch_id, 'ok', 3200);
+    openPreprintBatchPrinter(b, printRows);
+    return true;
+  } catch (err) {
+    playErr();
+    state.preprint.issuing = false;
+    b.status = 'failed';
+    b.error = (err && err.message) || '발급에 실패했습니다';
+    savePreprintQueue();
+    if (st) st.textContent = '';
+    renderPreprintQueue();
+    toast('예비 스티커 배치 ' + idx + ' 발급 실패: ' + b.error, 'err', 4200);
+    return false;
+  }
+}
+async function openPreprintBatch(idx) {
+  const q = state.preprint.queue;
+  if (!q) return;
+  const b = q.batches.find((x) => x.index === idx);
+  if (!b || !b.batchId) return;
+  if (state.preprint.issuing) return;
+  try {
+    state.preprint.issuing = true;
+    renderPreprintQueue();
+    let rows = state.preprint.queueRows && state.preprint.queueRows[b.batchId];
+    if (!rows || !rows.length) {
+      rows = await batchRowsFor(b.batchId);
+      state.preprint.queueRows = state.preprint.queueRows || {};
+      state.preprint.queueRows[b.batchId] = rows;
+    }
+    state.preprint.issuing = false;
+    renderPreprintQueue();
+    if (!rows.length) { toast('배치 #' + b.batchId + '의 예비 스티커가 없습니다', 'err'); return; }
+    if (b.status === 'issued') {
+      openPreprintBatchPrinter(b, rows);
+    } else {
+      printer.open(rows, {
+        preset: 'ILABEL880', format: 'qr', startSlot: 1,
+        title: '예비 스티커 배치 #' + b.batchId + ' 다시 인쇄 · 페이지 선택 (큐 ' + b.index + '/' + q.batches.length + ')',
+        boundary: false, pageHeader: true
+      });
+    }
+  } catch (err) {
+    state.preprint.issuing = false;
+    renderPreprintQueue();
+    toast((err && err.message) || '배치를 열지 못했습니다', 'err', 3800);
+  }
+}
+function actPreprintQueueBuild() {
+  if (state.preprint.issuing) return;
+  updatePpSummary();
+  buildPreprintQueueFromSelection();
+}
+
+/* =====================================================================
    6. 고유번호 · 반품
    ===================================================================== */
 const EVENT_LABELS = {
-  RECEIVED: '입고', JIT_ISSUED: '즉석 발급', LABEL_PRINTED: '라벨 인쇄', LABEL_REPRINTED: '라벨 재출력',
+  RECEIVED: '입고', JIT_ISSUED: '즉석 발급', PREPRINTED: '예비 스티커 발급', LABEL_PRINTED: '라벨 인쇄', LABEL_REPRINTED: '라벨 재출력',
   LABEL_ATTACHED: '라벨 부착', BOX_BOUND: '박스 스캔', PICK_SCANNED: '1차 피킹 스캔', UNSCAN: '스캔 취소',
   UNPICK_REQUESTED: '빼기 요청', UNPICK_CONFIRMED: '실물 회수 확인', SHIPPED: '출고 확정', RETURN_ARRIVED: '반품 도착',
   RETURN_INSPECT_GOOD: '반품 검수 양품', RETURN_INSPECT_DISCARD: '반품 검수 폐기', DISCARDED: '폐기',
   ADJUST_IN: '조정 복구', ADJUST_OUT: '조정 차감', VOIDED: '무효', INITIAL_AUDIT_DIFF: '초기 실사 차액', INITIAL_SURPLUS: '초기 실사 초과', NOTE: '메모'
 };
 const EVENT_GROUPS = {
-  inbound: ['RECEIVED', 'JIT_ISSUED'],
+  inbound: ['RECEIVED', 'JIT_ISSUED', 'PREPRINTED'],
   outbound: ['BOX_BOUND', 'PICK_SCANNED', 'UNSCAN', 'UNPICK_REQUESTED', 'UNPICK_CONFIRMED', 'SHIPPED'],
   return: ['RETURN_ARRIVED', 'RETURN_INSPECT_GOOD'],
   discard: ['DISCARDED', 'RETURN_INSPECT_DISCARD'],
@@ -3044,10 +3371,35 @@ async function lookupSerial(raw) {
     state.retCard = res; renderSerialCard(res); playOk(); await loadReturnQueue();
   } catch (err) { playErr(); toast(err.message, 'err', 3600); }
 }
+function won(v) {
+  if (v === null || v === undefined || v === '') return '-';
+  const n = Number(v);
+  if (!isFinite(n)) return esc(String(v));
+  return n.toLocaleString('ko-KR') + '원';
+}
+function priceCompareHtml(res) {
+  const p = res.price || {};
+  const hasP = p.purchase_price != null;
+  const hasC = p.current_price != null;
+  let diffText = '가격 정보 없음';
+  let diffCls = 'gray';
+  if (hasP && hasC) {
+    const d = Number(p.current_price) - Number(p.purchase_price);
+    if (d > 0) { diffText = '현재가가 ' + d.toLocaleString('ko-KR') + '원 더 비쌈'; diffCls = 'up'; }
+    else if (d < 0) { diffText = '현재가가 ' + Math.abs(d).toLocaleString('ko-KR') + '원 더 저렴함'; diffCls = 'down'; }
+    else { diffText = '변동 없음'; diffCls = 'same'; }
+  } else if (!hasP && hasC) diffText = '구매 이력 없음 (미판매 재고)';
+  else if (hasP && !hasC) diffText = '현재 판매가 동기화 전';
+  return '<div class="price-compare" data-dir="' + esc(p.direction || 'UNKNOWN') + '">' +
+    '<div class="pc-cell"><span>당시 구매가</span><b data-pc="purchase">' + (hasP ? won(p.purchase_price) : '-') + '</b></div>' +
+    '<div class="pc-cell"><span>현재 판매가</span><b data-pc="current">' + (hasC ? won(p.current_price) : '-') + '</b></div>' +
+    '<div class="pc-cell pc-diff ' + diffCls + '"><span>차액</span><b data-pc="diff">' + esc(diffText) + '</b></div>' +
+    '</div>';
+}
 function renderSerialCard(res) {
   const wrap = $('#serialCard');
   wrap.hidden = false;
-  const s = res.serial; const q = res.queue;
+  const s = res.serial || {}; const q = res.queue; const o = res.order || null;
   const actions = [];
   if (s.status === 'SHIPPED' && !q) actions.push('<button class="btn primary" type="button" data-ret-arrive-manual="' + esc(s.serial_no) + '">수동 반품 접수</button>');
   if (q && q.status === 'OPEN') actions.push('<button class="btn primary" type="button" data-ret-arrive="' + q.id + '" data-ret-serial="' + esc(s.serial_no) + '">반품 입고</button>');
@@ -3062,12 +3414,24 @@ function renderSerialCard(res) {
     '<div class="tl-note">' + (e.order_id ? '주문 ' + esc(e.order_id) + ' · ' : '') + (e.tracking_no ? '송장 ' + esc(e.tracking_no) + ' · ' : '') +
     (e.customer_name ? esc(e.customer_name) + ' · ' : '') + esc(e.actor || '') + (e.note ? ' · ' + esc(e.note) : '') + '</div></div>'
   ).join('') || '<div class="dim small">이력이 없습니다.</div>';
+  const buyer = o ? (o.buyer_name || '') : (s.sold_buyer_name || '');
+  const member = o ? (o.member_id || '') : (s.sold_member_id || '');
+  const receiver = o ? (o.receiver_name || '') : (s.sold_receiver_name || '');
+  const orderId = o ? o.order_id : (s.sold_order_id || s.last_order_id || '');
+  const orderedAt = o ? o.ordered_at : null;
   wrap.innerHTML = '<div class="panel panel-pad">' +
-    '<div class="panel-head"><h2 class="panel-title mono">' + esc(s.serial_no) + ' <span class="badge ' + (SERIAL_STATUS_CLS[s.status] || 'gray') + '">' + esc(SERIAL_STATUS_KO[s.status] || s.status) + '</span></h2>' +
+    '<div class="panel-head"><h2 class="panel-title mono">' + esc(s.serial_no) + ' <span class="badge ' + (SERIAL_STATUS_CLS[s.status] || 'gray') + '" data-ser-status="' + esc(s.status) + '">' + esc(SERIAL_STATUS_KO[s.status] || s.status) + '</span></h2>' +
       '<span class="dim small">' + esc(s.origin) + ' · 출고 ' + (s.ship_count || 0) + '회</span></div>' +
-    '<div class="serial-card-grid"><div><div class="kv">' +
-      '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + (s.option_name ? ' / ' + esc(s.option_name) : '') + '</b></div>' +
-      '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
+    '<div class="serial-card-grid"><div>' +
+      '<div class="serial-item-row">' + thumbHtml(s.sku, 'md', s.image_url) +
+        '<div class="serial-item-text"><div class="serial-item-name">' + esc(s.display_name || s.product_name || '') + (s.option_name ? ' / ' + esc(s.option_name) : '') + '</div>' +
+        '<div class="dim small mono">' + esc(s.sku) + '</div></div></div>' +
+      priceCompareHtml(res) +
+      '<div class="kv">' +
+      '<div><span>언제</span><b>주문 ' + (orderedAt ? esc(kstDateTime(orderedAt)) : '-') + ' · 출고 ' + (s.shipped_at ? esc(kstDateTime(s.shipped_at)) : '-') + (s.sold_at ? ' · 피킹 ' + esc(kstDateTime(s.sold_at)) : '') + '</b></div>' +
+      '<div><span>어디 업체</span><b>구매자 ' + (buyer ? esc(buyer) : '-') + ' · 회원 ' + (member ? esc(member) : '-') + ' · 수령인 ' + (receiver ? esc(receiver) : '-') + '</b></div>' +
+      '<div><span>어떤 물건</span><b>' + esc(s.sku) + ' · ' + esc(s.display_name || s.product_name || '') + (s.option_name ? ' / ' + esc(s.option_name) : '') + '</b></div>' +
+      '<div><span>주문번호</span><b class="mono">' + (orderId ? esc(orderId) : '-') + '</b></div>' +
       '<div><span>입고일</span><b>' + esc(kstDateTime(s.received_at)) + '</b></div>' +
       '<div><span>라벨 인쇄 / 부착</span><b>' + (s.label_printed_at ? kstDateTime(s.label_printed_at) : '미인쇄') + ' / ' + (s.label_attached_at ? kstDateTime(s.label_attached_at) : '미부착') + '</b></div>' +
       '<div><span>최근 출고</span><b>' + (s.last_order_id ? esc(s.last_order_id) + ' · 송장 ' + esc(s.last_tracking_no || '-') + ' · ' + esc(kstDateTime(s.shipped_at)) : '출고 이력 없음') + '</b></div>' +
@@ -3194,7 +3558,7 @@ function renderLogs() {
       const gcls = e.event_type === 'SHIPPED' ? 'ok' : e.event_type.startsWith('RETURN') ? 'warn' : e.event_type.includes('DISCARD') || e.event_type === 'DISCARDED' ? 'err' : e.event_type.startsWith('LABEL') ? 'gray' : 'blue';
       return '<tr><td class="mono small">' + esc(kstDateTime(e.created_at)) + '</td>' +
         '<td><span class="badge ' + gcls + '">' + esc(EVENT_LABELS[e.event_type] || e.event_type) + '</span></td>' +
-        '<td class="mono">' + esc(e.serial_no) + '</td><td class="small">' + esc(itemName((state.itemMap.get(e.serial_no) || {}).sku || '')) + '</td>' +
+        '<td class="mono"><button class="btn small ghost log-serial-btn" type="button" data-log-serial="' + esc(e.serial_no) + '" title="고유번호 이력·가격 조회">' + esc(e.serial_no) + '</button></td><td class="small">' + esc(itemName((state.itemMap.get(e.serial_no) || {}).sku || '')) + '</td>' +
         '<td class="mono small">' + [e.order_id, e.tracking_no].filter(Boolean).map(esc).join('<br>') + '</td>' +
         '<td class="small">' + esc(e.actor || '') + '</td><td class="small">' + esc(e.note || '') + '</td></tr>';
     }).join('') : '<tr><td colspan="7" class="dim">조건에 맞는 내역이 없습니다.</td></tr>') + '</tbody>';
@@ -4067,6 +4431,57 @@ function bindStaticEvents() {
     else if (openBtn) await openQueueBatch(Number(openBtn.dataset.queueOpen));
   });
 
+  // ---- 예비 스티커 발급·인쇄 (PREPRINTED · 재고 수량 무변경) ----
+  bindCategoryCascade('pp', state.preprint, () => { state.preprint.page = 1; renderPreprintTable(); });
+  {
+    const u = $('#ppUnit');
+    if (u && !u.options.length) u.innerHTML = PP_UNITS.map((x) => '<option value="' + x.id + '">' + esc(x.label) + '</option>').join('');
+    if (u) u.value = ppUnit();
+  }
+  $('#ppUnit').addEventListener('change', (e) => { state.preprint.unit = ppUnitInfo(e.target.value).id; state.preprint.page = 1; renderPreprintTable(); });
+  $('#ppSearch').addEventListener('input', debounce((e) => { state.preprint.search = e.target.value; state.preprint.page = 1; renderPreprintTable(); }, 180));
+  $('#btnPpSelectAll').addEventListener('click', () => {
+    const rows = ppFilteredRows();
+    rows.forEach((r) => state.preprint.selected.add(r.sku));
+    renderPreprintTable();
+    toast(rows.length ? ('현재 목록 ' + fmtNum(rows.length) + '품목을 선택했습니다' + (ppUnit() === 'direct' ? ' · 발급 매수는 기본 1매입니다' : '')) : '선택할 품목이 없습니다', rows.length ? 'ok' : 'err', 2200);
+  });
+  $('#btnPpClear').addEventListener('click', () => { state.preprint.selected.clear(); renderPreprintTable(); });
+  $('#ppTable').addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-pp-check]');
+    const qi = e.target.closest('[data-pp-qty]');
+    if (qi) {
+      const sku = qi.dataset.ppQty; const v = clampPreprintQty(qi.value); qi.value = String(v);
+      state.preprint.qty[sku] = v; updatePpSummary(); return;
+    }
+    if (!cb) return;
+    const sku = cb.dataset.ppCheck;
+    if (cb.checked) { state.preprint.selected.add(sku); if (ppUnit() === 'direct' && !state.preprint.qty[sku]) state.preprint.qty[sku] = 1; }
+    else state.preprint.selected.delete(sku);
+    const tr = cb.closest('tr'); if (tr) tr.classList.toggle('bulk-row-on', cb.checked);
+    updatePpSummary();
+  });
+  $('#ppTable').addEventListener('input', (e) => {
+    const qi = e.target.closest('[data-pp-qty]'); if (!qi) return;
+    state.preprint.qty[qi.dataset.ppQty] = clampPreprintQty(qi.value === '' ? 1 : qi.value);
+    updatePpSummary();
+  });
+  $('#btnPpQueue').addEventListener('click', actPreprintQueueBuild);
+  $('#btnPpQueueClear').addEventListener('click', () => {
+    const q = state.preprint.queue; if (!q) return;
+    if (!confirm('예비 스티커 인쇄 대기 큐를 비울까요?\n이미 발급된 예비 스티커와 [최근 라벨 배치] 기록은 그대로 남습니다.')) return;
+    state.preprint.queue = null; state.preprint.queueRows = {};
+    savePreprintQueue(); renderPreprintQueue();
+    const st = $('#ppStatus'); if (st) st.textContent = '';
+    toast('예비 스티커 대기 큐를 비웠습니다', 'ok', 2000);
+  });
+  $('#ppQueueList').addEventListener('click', async (e) => {
+    const issueBtn = e.target.closest('[data-ppq-issue]');
+    const openBtn = e.target.closest('[data-ppq-open]');
+    if (issueBtn) await issuePreprintBatch(Number(issueBtn.dataset.ppqIssue));
+    else if (openBtn) await openPreprintBatch(Number(openBtn.dataset.ppqOpen));
+  });
+
   // ---- 4. 재고 ----
   bindCategoryCascade('stock', state.stock, () => { state.stock.page = 1; renderStock(); });
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
@@ -4117,6 +4532,13 @@ function bindStaticEvents() {
     await Promise.all([loadLogRows(), loadLogSummary()]);
   });
   $('#logSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btnLogSearch').click(); });
+  $('#logTable').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-log-serial]'); if (!b) return;
+    const sn = b.dataset.logSerial;
+    await switchView('returns');
+    const inp = $('#retScanInput'); if (inp) inp.value = sn;
+    lookupSerial(sn);
+  });
   $('#btnLogCsv').addEventListener('click', downloadLogsCsv);
 
   // ---- 8. 설정 ----
