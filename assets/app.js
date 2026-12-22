@@ -13,6 +13,7 @@ import {
   buildCategoryIndex, cascadeOptions, deepestSelected, itemMatchesCategory
 } from './lib/categories.js';
 import { buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
+import { cancelTabOf, cancelKindTitle, cancelKindBadge, isCancelPending, cancelBadgeCounts } from './lib/cancel.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -163,15 +164,16 @@ const state = {
   view: 'pick',
   loaded: { inbound: false, labels: false, returns: false, logs: false, accounts: false, settings: false },
   inboundSubtab: 'in',
-  pick: { orders: [], items: [], filter: 'all', search: '', loaded: false, ctx: null },
-  ready: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), filter: 'all', search: '', verify: null, packedCount: 0 },
+  pick: { orders: [], items: [], cancels: [], filter: 'all', search: '', loaded: false, ctx: null },
+  ready: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), cancels: [], filter: 'all', search: '', verify: null, packedCount: 0 },
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0 },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false },
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
   retCard: null, accounts: [], health: null,
-  knownOrders: new Set(), knownReady: false
+  knownOrders: new Set(), knownReady: false,
+  cancelPending: [], knownCancels: new Set(), knownCancelsReady: false
 };
 
 function can(perm) {
@@ -285,6 +287,108 @@ async function fetchIn(table, select, col, values, opts) {
     out.push(...(data || []));
   }
   return out;
+}
+
+/* 취소 확인 대기 주문(전체·부분 취소 감지 후 [취소 확인] 전) */
+async function fetchCancelPending() {
+  const { data, error } = await sb.from('fc_orders').select('*')
+    .not('cancel_kind', 'is', null).is('cancel_ack_at', null)
+    .order('cancel_detected_at', { ascending: true }).limit(100);
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+
+function cancelItemsFor(orderId) {
+  return [...state.pick.items, ...state.ready.items, ...state.done.items].filter((it) => it.order_id === orderId);
+}
+
+/* 탭 이름 옆에 취소 알림 배지(신규 주문 배지와 구분되는 빨간 배지) 표시 */
+function applyCancelTabBadges(pending) {
+  const counts = cancelBadgeCounts(pending || []);
+  ['pick', 'ready'].forEach((view) => {
+    const n = counts[view] || 0;
+    $$('#tabs .tab[data-view="' + view + '"], #tabbar .tabbtn[data-view="' + view + '"]').forEach((el) => {
+      const host = el.classList.contains('tabbtn') ? (el.querySelector('.tabbtn-label') || el) : el;
+      let b = host.querySelector('[data-cancel-badge]');
+      if (!n) { if (b) b.remove(); return; }
+      if (!b) {
+        b = document.createElement('span');
+        b.className = 'tab-badge cancel';
+        b.setAttribute('data-cancel-badge', '1');
+        host.appendChild(b);
+      }
+      b.textContent = String(n);
+    });
+  });
+}
+
+/* 탭 상단 빨간 취소 경고 배너/카드 */
+function renderCancelBanner(el, rows) {
+  if (!el) return;
+  if (!rows || !rows.length) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const cards = rows.map((o) => {
+    const full = o.cancel_kind === 'FULL';
+    const items = cancelItemsFor(o.order_id);
+    const canceledLines = items.filter((it) => (it.canceled_qty || 0) > 0).map((it) =>
+      '<span class="cancel-item">' + esc(it.product_name || itemName(it.sku) || it.sku) + ' <b>× ' + fmtNum(it.canceled_qty) + '</b></span>').join('');
+    const picked = items.some((it) => (it.picked_qty || 0) > 0 || (it.boxed_qty || 0) > 0);
+    return '<div class="cancel-card ' + (full ? 'full' : 'partial') + '" data-cancel-card="' + esc(o.order_id) + '">' +
+      '<div class="cancel-card-head">' +
+        '<span class="cancel-mark">' + (full ? '!' : '△') + '</span>' +
+        '<span class="cancel-title">' + esc(cancelKindTitle(o.cancel_kind)) + '</span>' +
+        '<span class="oid">' + esc(o.order_id) + '</span>' +
+        '<span class="dim small">' + esc(kstDateTime(o.cancel_detected_at)) + ' 감지</span>' +
+      '</div>' +
+      '<div class="cancel-card-body">' +
+        '<div class="dim small">' + esc(o.receiver_name || '') + ' · ' + esc(o.receiver_phone || '') + (o.receiver_address ? ' · ' + esc(o.receiver_address) : '') + '</div>' +
+        (canceledLines ? '<div class="cancel-items">취소 품목: ' + canceledLines + '</div>' : '') +
+        (picked ? '<div class="cancel-pick-note">이미 찍은 물건이 있습니다 — 박스에서 빼세요. [취소 확인]을 누르면 정리됩니다.</div>' : '') +
+        '<div class="dim small">' + (full
+          ? '[취소 확인]을 누르면 완료·발송내역으로 넘어갑니다.'
+          : '[취소 확인]을 누르면 경고가 꺼지고 수정된 수량으로 계속 진행합니다.') + '</div>' +
+      '</div>' +
+      '<div class="cancel-card-actions"><button class="btn small danger" type="button" data-cancel-ack="' + esc(o.order_id) + '" data-cancel-kind="' + esc(o.cancel_kind) + '">취소 확인</button></div>' +
+    '</div>';
+  }).join('');
+  el.innerHTML = '<div class="cancel-banner-head">취소 확인 필요 <b>' + rows.length + '건</b> — 카페24에서 취소된 주문입니다. [취소 확인]을 눌러야 정리됩니다.</div>' +
+    '<div class="cancel-cards">' + cards + '</div>';
+}
+
+async function refreshAfterCancel() {
+  try {
+    const pend = await fetchCancelPending();
+    state.cancelPending = pend;
+    applyCancelTabBadges(pend);
+  } catch (e) {}
+  if (state.view === 'pick') { try { await loadPick(); } catch (e) {} }
+  else if (state.view === 'ready') { try { await loadReady(); } catch (e) {} }
+  else if (state.view === 'done') { try { await loadDone(); } catch (e) {} }
+}
+
+async function actCancelAck(orderId, kind) {
+  const full = kind === 'FULL';
+  const msg = full
+    ? '주문서 ' + orderId + ' 전체 취소를 확인할까요?\n이미 찍은 물건이 있으면 박스에서 빼고 정리한 뒤 완료·발송내역으로 넘어갑니다.'
+    : '주문서 ' + orderId + ' 부분 취소를 확인할까요?\n초과로 찍은 물건이 있으면 정리하고 수정된 수량으로 계속 진행합니다.';
+  if (!confirm(msg)) return;
+  try {
+    const res = await rpc('fc_cancel_ack', { p_order_id: orderId });
+    playOk();
+    if (res.cancel_kind === 'FULL') {
+      flash('ok', '취소 확인 완료', esc(orderId) + ' → 완료·발송내역');
+      toast('취소 확인 — ' + orderId + ' 완료·발송내역으로 넘어갔습니다' +
+        (res.released_serials ? ' · 고유번호 ' + res.released_serials + '개 회수' : '') +
+        (res.cleared_manual ? ' · 수동 수량 ' + res.cleared_manual + '개 정리' : ''), 'ok', 3800);
+    } else {
+      flash('ok', '취소 확인 완료', esc(orderId) + ' · 수정된 수량으로 계속 진행');
+      toast('부분 취소 확인 — ' + orderId + ' 수정된 수량으로 계속 진행합니다' + (res.stage === 'PICKED' ? ' (발송 대기)' : ''), 'ok', 3600);
+    }
+    await refreshAfterCancel();
+  } catch (err) {
+    playErr();
+    toast(err.message || '취소 확인을 처리하지 못했습니다', 'err', 4200);
+  }
 }
 
 /* ---------------- modal helpers ---------------- */
@@ -549,6 +653,25 @@ async function scanNewOrders(initial) {
   try { heads = await fetchActiveHeads(); } catch (e) { return; }
   const fresh = heads.filter((o) => !o.printed_at && !state.knownOrders.has(o.order_id));
   heads.forEach((o) => state.knownOrders.add(o.order_id));
+  // 취소(전체·부분) 확인 대기 감지 → 탭 배지 + 경고
+  try {
+    const pend = await fetchCancelPending();
+    state.cancelPending = pend;
+    applyCancelTabBadges(pend);
+    const keyOf = (o) => o.order_id + '@' + (o.cancel_detected_at || '');
+    const freshCancel = pend.filter((o) => !state.knownCancels.has(keyOf(o)));
+    pend.forEach((o) => state.knownCancels.add(keyOf(o)));
+    if (!initial && state.knownCancelsReady && freshCancel.length) {
+      const c = freshCancel[0];
+      flash('err', c.cancel_kind === 'FULL' ? '카페24 전체 취소 발생' : '카페24 부분 취소 발생',
+        esc(c.order_id) + ' — [취소 확인]이 필요합니다');
+      playErr();
+      toast((c.cancel_kind === 'FULL' ? '전체 취소' : '부분 취소') + ' 감지: ' + c.order_id + ' — 탭 상단 경고에서 취소 확인하세요', 'err', 4200);
+      if (state.view === 'pick') { try { await loadPick(); } catch (e) {} }
+      else if (state.view === 'ready') { try { await loadReady(); } catch (e) {} }
+    }
+    state.knownCancelsReady = true;
+  } catch (e) {}
   if (initial || !state.knownReady) { state.knownReady = true; return; }
   if (!fresh.length) return;
   const key = fresh.map((o) => o.order_id).join(',');
@@ -584,10 +707,18 @@ async function loadPick() {
     .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
   const list = orders || [];
+  let pending = [];
+  try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
+  state.cancelPending = pending;
+  applyCancelTabBadges(pending);
+  const pickCancels = pending.filter((c) => cancelTabOf(c) === 'pick');
   const ids = list.map((o) => o.order_id);
-  const items = ids.length ? await fetchIn('fc_order_items', '*', 'order_id', ids, { chunk: 40, limit: 2000 }) : [];
+  const extraIds = pickCancels.map((c) => c.order_id).filter((id) => !ids.includes(id));
+  const allIds = ids.concat(extraIds);
+  const items = allIds.length ? await fetchIn('fc_order_items', '*', 'order_id', allIds, { chunk: 40, limit: 2000 }) : [];
   state.pick.orders = list;
   state.pick.items = items;
+  state.pick.cancels = pickCancels;
   state.pick.loaded = true;
   renderPick();
 }
@@ -627,6 +758,8 @@ function renderPick() {
   if (chips) chips.innerHTML = PICK_FILTERS.map(([k, label]) =>
     '<button class="fc-chip' + (state.pick.filter === k ? ' on' : '') + '" type="button" data-pick-filter="' + k + '">' + esc(label) + '</button>').join('');
 
+  renderCancelBanner($('#pickCancelBanner'), state.pick.cancels || []);
+
   const q = (state.pick.search || '').trim().toLowerCase();
   let list = state.pick.orders.filter((o) => {
     if (state.pick.filter === 'unprinted') return !o.printed_at;
@@ -637,8 +770,11 @@ function renderPick() {
   if (q) {
     list = list.filter((o) => [o.order_id, o.receiver_name, o.receiver_phone, o.receiver_address, o.shipping_memo].join(' ').toLowerCase().includes(q));
   }
-  // 미출력 신규를 먼저, 그 다음 최신 주문
+  // 취소 확인 대기 부분취소 → 미출력 신규 → 최신 주문
+  const cancelPending = (o) => isCancelPending(o);
   list.sort((a, b) => {
+    const ac = cancelPending(a) ? 0 : 1, bc = cancelPending(b) ? 0 : 1;
+    if (ac !== bc) return ac - bc;
     const an = a.printed_at ? 1 : 0, bn = b.printed_at ? 1 : 0;
     if (an !== bn) return an - bn;
     return String(b.ordered_at || '').localeCompare(String(a.ordered_at || ''));
@@ -649,18 +785,21 @@ function renderPick() {
   } else {
     wrap.innerHTML = list.map(pickCardHtml).join('');
   }
-  $('#pickCount').textContent = '주문서 ' + list.length + '장' + (st.unprinted ? ' · 신규 ' + st.unprinted + '장' : '');
+  $('#pickCount').textContent = '주문서 ' + list.length + '장' + (st.unprinted ? ' · 신규 ' + st.unprinted + '장' : '') +
+    ((state.pick.cancels || []).length ? ' · 취소 확인 필요 ' + state.pick.cancels.length + '건' : '');
 }
 
 function pickCardHtml(o) {
   const isNew = !o.printed_at;
-  const cls = (isNew ? ' is-new' : '') + (o.stage === 'PICKING' ? ' is-picking' : '');
+  const cancelWait = isCancelPending(o);
+  const cls = (isNew ? ' is-new' : '') + (o.stage === 'PICKING' ? ' is-picking' : '') + (cancelWait ? ' is-cancel' : '');
   const total = pickItemsOf(o.order_id).reduce((a, it) => a + (it.item_status === 'CANCELED' ? 0 : Math.max(0, it.ordered_qty - it.canceled_qty - it.shipped_qty)), 0);
   const hold = String(o.cafe24_status || '').toUpperCase() === 'N22';
   return '<div class="order-card' + cls + '" data-order-card="' + esc(o.order_id) + '">' +
     '<div class="order-head"><span class="order-oid">' + esc(o.order_id) + '</span>' +
       (isNew ? '<span class="badge new">신규 · 미출력</span>' : '<span class="badge printed">인쇄됨</span>') +
       (o.stage === 'PICKING' ? '<span class="badge blue">피킹 중</span>' : '') +
+      (cancelWait ? '<span class="badge err">' + esc(cancelKindBadge(o.cancel_kind)) + '</span>' : '') +
       carrierBadge(o.carrier_kind, o.carrier_name) +
       (hold ? '<span class="badge err">배송보류 N22</span>' : '') +
     '</div>' +
@@ -670,6 +809,7 @@ function pickCardHtml(o) {
     (o.shipping_memo ? '<div class="order-addr"><b>메모:</b> ' + esc(o.shipping_memo) + '</div>' : '') +
     '<div class="order-items">' + pickItemRowsHtml(o.order_id) + '</div>' +
     '<div class="order-actions">' +
+      (cancelWait ? '<button class="btn small danger" type="button" data-cancel-ack="' + esc(o.order_id) + '" data-cancel-kind="' + esc(o.cancel_kind) + '">취소 확인</button>' : '') +
       '<button class="btn small primary" type="button" data-open-pick="' + esc(o.order_id) + '">피킹 열기</button>' +
       '<button class="btn small" type="button" data-print-order="' + esc(o.order_id) + '">' + (o.printed_at ? '주문서 재인쇄' : '주문서 인쇄') + '</button>' +
       (o.printed_at ? '<button class="btn small ghost" type="button" data-unprint-order="' + esc(o.order_id) + '" title="미출력으로 되돌려 신규 펄스를 다시 켭니다">미출력으로</button>' : '') +
@@ -739,15 +879,18 @@ function renderPickModal() {
   const totalNeed = items.reduce((a, it) => a + (it.item_status === 'CANCELED' ? 0 : Math.max(0, it.needed || 0)), 0);
   const totalPicked = items.reduce((a, it) => a + Math.min(Math.max(0, it.needed || 0), it.picked_qty || 0), 0);
   const allDone = totalNeed > 0 && totalPicked >= totalNeed;
+  const alreadyPicked = !!res.already_picked;
+  const canManual = !alreadyPicked && !allDone;
   const lines = items.map((it) => {
     const need = Math.max(0, it.needed || 0);
     const picked = Math.max(0, it.picked_qty || 0);
+    const manual = Math.max(0, it.manual_picked_qty || 0);
     const canceled = it.item_status === 'CANCELED' || need === 0;
     const done = !canceled && picked >= need && need > 0;
     const pct = need ? Math.min(100, Math.round((picked / need) * 100)) : (canceled ? 100 : 0);
     const chips = (ctx.serials || []).filter((s) => s.order_item_id === it.order_item_id).map((s) =>
       '<span class="pick-serial-chip">' + esc(s.serial_no) + ' <button type="button" data-pick-unscan-serial="' + esc(s.serial_no) + '" data-oi="' + esc(it.order_item_id) + '" title="스캔 취소">✕</button></span>').join('');
-    return '<div class="pick-line' + (done ? ' done' : '') + (canceled ? ' zero' : '') + '">' +
+    return '<div class="pick-line' + (done ? ' done' : '') + (canceled ? ' zero' : '') + '" data-pick-line="' + esc(it.order_item_id) + '">' +
       thumbHtml(it.sku, 'lg', it.image_url) +
       '<div class="pick-line-main">' +
         '<div class="pick-line-name">' + esc(it.product_name || itemName(it.sku) || it.sku) + '</div>' +
@@ -757,9 +900,15 @@ function renderPickModal() {
         '<div class="pick-bar"><i style="width:' + pct + '%"></i></div>' +
         (chips ? '<div class="pick-serial-chips">' + chips + '</div>' : '') +
       '</div>' +
-      '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">' +
+      '<div class="pick-line-side">' +
         '<div class="pick-line-count' + (done ? ' done' : '') + '">' + fmtNum(picked) + ' / ' + fmtNum(need) + '</div>' +
-        (!canceled ? '<button class="btn small ghost" type="button" data-pick-undo-item="' + esc(it.order_item_id) + '"' + (picked <= 0 ? ' disabled' : '') + '>되돌리기</button>' : '') +
+        (manual > 0 ? '<div class="pick-manual-tag">수동 확인 ' + fmtNum(manual) + '</div>' : '') +
+        (!canceled ? '<div class="pick-manual-btns">' +
+          (canManual && picked < need ? '<button class="btn small" type="button" data-pick-manual="+1" data-oi="' + esc(it.order_item_id) + '">+1 수동 확인</button>' : '') +
+          (canManual && picked < need ? '<button class="btn small primary" type="button" data-pick-manual="all" data-oi="' + esc(it.order_item_id) + '">수량 전부 확인</button>' : '') +
+          (canManual && manual > 0 ? '<button class="btn small ghost" type="button" data-pick-manual="-1" data-oi="' + esc(it.order_item_id) + '" title="수동 확인으로 올린 수량 1개를 되돌립니다">−1 수동 취소</button>' : '') +
+          (!alreadyPicked && picked > 0 ? '<button class="btn small ghost" type="button" data-pick-undo-item="' + esc(it.order_item_id) + '" title="마지막으로 올린 수량(수동 확인 → 품목 스캔) 1개를 되돌립니다">되돌리기</button>' : '') +
+        '</div>' : '') +
       '</div>' +
     '</div>';
   }).join('') || '<div class="dim">품목이 없습니다.</div>';
@@ -770,6 +919,7 @@ function renderPickModal() {
       '<div><b>피킹 진행</b> <span class="mono">' + fmtNum(totalPicked) + ' / ' + fmtNum(totalNeed) + '</span> ' +
         (allDone ? '<span class="badge ok">피킹 완료</span>' : '') + '</div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        (canManual ? '<button class="btn small primary" type="button" id="pickManualAllBtn" title="스캔 없이 남은 수량을 전부 수동 확인으로 채웁니다">전체 수동 확인</button>' : '') +
         '<button class="btn small" type="button" id="pickPrintBtn">' + (res.printed_at ? '주문서 재인쇄' : '주문서 인쇄') + '</button>' +
         '<button class="btn small ghost" type="button" data-pick-close>닫기</button>' +
       '</div>' +
@@ -780,7 +930,9 @@ function renderPickModal() {
           '<input id="pickItemInput" class="scan-input" type="text" inputmode="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ' +
             'placeholder="물건 바코드 스캔 (고유번호 FC… 또는 품목코드 P…)" aria-label="물건 바코드 스캔" />' +
           '<button class="btn primary" type="button" id="pickItemScanBtn">스캔</button>' +
-        '</div>') +
+        '</div>' +
+        '<div class="pick-manual-hint">라벨이 아직 없는 물건은 <b>[수량 전부 확인]</b>·<b>[+1 수동 확인]</b>으로 스캔 없이 확인할 수 있습니다. 수동 확인은 수량만 기록하고 고유번호를 만들지 않습니다.</div>' +
+        (res.cancel_kind && !res.cancel_ack_at ? '<div class="pick-alert err">이 주문서는 ' + (res.cancel_kind === 'FULL' ? '전체 취소' : '부분 취소') + ' 확인 대기 중입니다. [취소 확인] 후 진행하세요.</div>' : '')) +
     '<div id="pickAlert">' + (alert ? '<div class="pick-alert ' + alert.kind + '">' + esc(alert.text) + '</div>' : '') + '</div>' +
     '<div class="pick-lines">' + lines + '</div>';
 
@@ -800,6 +952,8 @@ function renderPickModal() {
   body.addEventListener('click', async (e) => {
     const un = e.target.closest('[data-pick-unscan-serial]');
     const ui = e.target.closest('[data-pick-undo-item]');
+    const pm = e.target.closest('[data-pick-manual]');
+    const ma = e.target.closest('#pickManualAllBtn');
     if (un) {
       try {
         await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: un.dataset.oi, p_serial_no: un.dataset.pickUnscanSerial });
@@ -812,8 +966,67 @@ function renderPickModal() {
         playOk(); ctx.alert = { kind: 'info', text: '수량을 1 되돌렸습니다' };
         await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
       } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
+    } else if (pm) {
+      await manualPickLine(pm.dataset.oi, pm.dataset.pickManual);
+    } else if (ma) {
+      await manualPickAll();
     }
   });
+}
+
+async function manualPickLine(orderItemId, mode) {
+  const ctx = state.pick.ctx;
+  if (!ctx) return;
+  const it = ((ctx.res || {}).items || []).find((x) => x.order_item_id === orderItemId);
+  if (!it) return;
+  const delta = mode === 'all' ? Math.max(1, Math.max(0, it.needed || 0) - Math.max(0, it.picked_qty || 0))
+    : (mode === '-1' ? -1 : 1);
+  try {
+    const res = await rpc('fc_manual_pick_item', { p_order_id: ctx.orderId, p_order_item_id: orderItemId, p_delta: delta });
+    playOk();
+    if (res.all_done) {
+      ctx.alert = { kind: 'ok', text: '전체 수량을 확인했습니다 — 발송 대기로 이동합니다' };
+      flash('ok', '수동 확인 완료', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
+      renderPickModal();
+      toast('피킹 완료(수동 확인) · ' + ctx.orderId + ' → 발송 대기로 이동', 'ok', 2600);
+      const ctl = ctx.ctl;
+      setTimeout(() => { try { ctl.close(); } catch (e) {} if (state.view === 'pick') switchView('ready'); else loadPick().catch(() => {}); }, 650);
+      return;
+    }
+    flash('ok', '수동 확인', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
+    ctx.alert = { kind: 'ok', text: '수동 확인 · ' + (res.display_name || res.sku) + ' (' + res.picked_qty + '/' + res.needed + ')' };
+    await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
+  } catch (err) {
+    playErr();
+    flash('err', '수동 확인 거절', esc(err.message || ''));
+    ctx.alert = { kind: 'err', text: err.message || '수동 확인할 수 없습니다' };
+    renderPickModal();
+  }
+}
+
+async function manualPickAll() {
+  const ctx = state.pick.ctx;
+  if (!ctx) return;
+  try {
+    const res = await rpc('fc_manual_pick_order', { p_order_id: ctx.orderId });
+    playOk();
+    if (!res.all_done) {
+      ctx.alert = { kind: 'info', text: '남은 수량을 수동 확인했습니다 (' + res.lines + '줄 · ' + res.added_qty + '개)' };
+      await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
+      return;
+    }
+    ctx.alert = { kind: 'ok', text: '모든 품목을 수동으로 확인했습니다 (' + res.lines + '줄 · ' + res.added_qty + '개) — 발송 대기로 이동합니다' };
+    flash('ok', '전체 수동 확인 완료', esc(ctx.orderId));
+    renderPickModal();
+    toast('전체 수동 확인 · ' + ctx.orderId + ' → 발송 대기로 이동', 'ok', 2600);
+    const ctl = ctx.ctl;
+    setTimeout(() => { try { ctl.close(); } catch (e) {} if (state.view === 'pick') switchView('ready'); else loadPick().catch(() => {}); }, 650);
+  } catch (err) {
+    playErr();
+    flash('err', '수동 확인 거절', esc(err.message || ''));
+    ctx.alert = { kind: 'err', text: err.message || '전체 수동 확인을 할 수 없습니다' };
+    renderPickModal();
+  }
 }
 
 async function submitPickItemScan() {
@@ -861,13 +1074,22 @@ async function submitPickItemScan() {
 const READY_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '일부 검수됨']];
 
 async function loadReady() {
+  // 같은 수령인(이름·연락처·주소) 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(멱등).
+  try { await rpc('fc_auto_pair_scan', {}); } catch (e) {}
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
     .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
   const list = orders || [];
+  let pending = [];
+  try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
+  state.cancelPending = pending;
+  applyCancelTabBadges(pending);
+  const readyCancels = pending.filter((c) => cancelTabOf(c) === 'ready');
   const ids = list.map((o) => o.order_id);
-  const items = ids.length ? await fetchIn('fc_order_items', '*', 'order_id', ids, { chunk: 40, limit: 2000 }) : [];
+  const extraIds = readyCancels.map((c) => c.order_id).filter((id) => !ids.includes(id));
+  const allIds = ids.concat(extraIds);
+  const items = allIds.length ? await fetchIn('fc_order_items', '*', 'order_id', allIds, { chunk: 40, limit: 2000 }) : [];
   let links = [];
   if (ids.length) {
     links = await fetchIn('fc_shipment_orders', '*', 'order_id', ids, { filter: (q) => q.is('removed_at', null), limit: 1000 });
@@ -881,6 +1103,7 @@ async function loadReady() {
   state.ready.orders = list;
   state.ready.items = items;
   state.ready.links = links;
+  state.ready.cancels = readyCancels;
   state.ready.shipments = new Map(ships.map((s) => [s.shipment_id, s]));
   state.ready.packedCount = count || 0;
   // 없어진 주문은 선택에서 제거
@@ -912,6 +1135,7 @@ function readyGroupData() {
 
 function renderReady() {
   const o = state.ready;
+  renderCancelBanner($('#readyCancelBanner'), o.cancels || []);
   const { groups, singles } = readyGroupData();
   const groupedOrderCount = groups.reduce((a, g) => a + g.orders.length, 0);
   $('#kpiReadyAll').textContent = String(o.orders.length);
@@ -971,6 +1195,7 @@ function readyOrderRowHtml(ord, links, ship) {
         '<span class="oid">' + esc(ord.order_id) + '</span>' +
         carrierBadge(ord.carrier_kind, ord.carrier_name) +
         '<span class="dim small">' + esc(kstDateTime(ord.ordered_at)) + '</span>' +
+        (ord.cancel_kind && !ord.cancel_ack_at ? '<span class="badge err">' + esc(cancelKindBadge(ord.cancel_kind)) + '</span>' : '') +
         (verified ? '<span class="badge ok">2차 검수 완료</span>' : '') +
       '</div>' +
       '<div class="dim small">' + esc(ord.receiver_name || '') + ' · ' + esc(ord.receiver_phone || '') + (ord.receiver_address ? ' · ' + esc(ord.receiver_address) : '') + (ord.shipping_memo ? ' · 메모: ' + esc(ord.shipping_memo) : '') + '</div>' +
@@ -1001,9 +1226,13 @@ function readyCardHtml(c) {
   const verifiedCount = c.links.filter((l) => l.verified_at).length;
   const total = c.orders.length;
   const st = ship.status === 'PACKED' ? '<span class="badge ok">검수 완료</span>' : (verifiedCount ? '<span class="badge blue">검수 ' + verifiedCount + '/' + total + '</span>' : '<span class="badge warn">검수 전</span>');
-  return '<div class="ready-group ' + cls + '" data-group-card="ship:' + esc(ship.shipment_id) + '">' +
+  const pairBadge = ship.pair_mode === 'AUTO'
+    ? '<span class="badge auto" title="같은 수령인(이름·연락처·주소) 주문서가 자동으로 한 묶음이 되었습니다">수령인 자동 짝짓기</span>'
+    : '<span class="badge manual" title="체크박스로 직접 선택해 짝지은 묶음입니다">수동 짝짓기</span>';
+  return '<div class="ready-group ' + cls + '" data-group-card="ship:' + esc(ship.shipment_id) + '" data-pair-mode="' + esc(ship.pair_mode || 'MANUAL') + '">' +
     '<div class="ready-group-head">' +
       '<span class="grp-chip">묶음 #' + esc(ship.shipment_id) + ' · ' + total + '장</span>' +
+      pairBadge +
       '<span class="track-pill' + (ship.tracking_no ? '' : ' none') + '">' + (ship.tracking_no ? esc(ship.tracking_no) : '송장 미입력') + '</span>' +
       st +
       '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">' +
@@ -1263,7 +1492,8 @@ function renderDone() {
           '<div class="done-meta">' + esc(ord.receiver_name || '') + ' · ' + esc(kstDateTime(ord.ordered_at)) +
             (ord.close_reason ? ' · ' + esc(closeReasonKo(ord.close_reason)) : '') +
             (ord.verified_at ? ' · 검수 ' + esc(kstDateTime(ord.verified_at)) : '') +
-            (ord.closed_at ? ' · 마감 ' + esc(kstDateTime(ord.closed_at)) : '') + '</div>' +
+            (ord.closed_at ? ' · 마감 ' + esc(kstDateTime(ord.closed_at)) : '') +
+            (ord.cancel_kind ? ' · 취소 확인 ' + esc(kstDateTime(ord.cancel_ack_at)) + (ord.cancel_ack_by ? ' (' + esc(String(ord.cancel_ack_by).split('(')[0]) + ')' : '') : '') + '</div>' +
           '<div class="done-items">' + itemChips + '</div>' +
         '</div>' +
         '<div class="done-actions">' +
@@ -2536,6 +2766,11 @@ function bindStaticEvents() {
   });
   $('#brandHome').addEventListener('click', () => switchView('pick'));
   $('#btnGuide').addEventListener('click', () => showGuide('start'));
+  // 취소 확인 버튼 — 경고 배너·주문 카드 어디서든 동작
+  document.addEventListener('click', (e) => {
+    const ca = e.target.closest('[data-cancel-ack]');
+    if (ca) { e.preventDefault(); actCancelAck(ca.dataset.cancelAck, ca.dataset.cancelKind); }
+  });
   $('#btnLogout').addEventListener('click', doLogout);
   $('#btnMyLogout').addEventListener('click', doLogout);
 

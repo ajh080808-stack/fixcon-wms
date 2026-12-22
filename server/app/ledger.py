@@ -51,6 +51,10 @@ class Ledger:
         all_canceled = bool(items) and all(
             int(it.get("canceled_qty") or 0) >= int(it.get("ordered_qty") or 0) for it in items
         )
+        # 부분 취소: 일부 품목만(또는 수량 일부만) 취소됐고 주문은 활성인 경우 → DB 가 취소 확인 배너를 띄운다.
+        partially_canceled = (not all_canceled) and any(
+            0 < int(it.get("canceled_qty") or 0) < int(it.get("ordered_qty") or 0) for it in items
+        )
         canceled = bool(order.get("canceled")) or all_canceled
         status = str((statuses[0] if statuses else "") or order.get("order_status_summary") or "").upper()
 
@@ -62,6 +66,8 @@ class Ledger:
             "order_id": order_id,
             "paid": order["paid"],
             "canceled": canceled,
+            "partial_canceled": partially_canceled,
+            "cancel_unacked": bool((state_res or {}).get("cancel_unacked")) if isinstance(state_res, dict) else False,
             "all_shipped": all_shipped,
             "status": status,
             "carrier_kind": order["carrier_kind"],
@@ -74,14 +80,14 @@ class Ledger:
             LogEntry(
                 direction="INBOUND_ORDER", action="ORDER_APPLIED", status="OK",
                 platform="CAFE24", store_id=store_id, order_id=order_id,
-                message=f"status={status} canceled={canceled} shipped={all_shipped} "
+                message=f"status={status} canceled={canceled} partial={partially_canceled} shipped={all_shipped} "
                         f"carrier={order['carrier_kind']} items={len(items)} action={action}",
             )
         )
         return summary
 
     async def ingest_orders(self, payloads: list[dict[str, Any]], *, now: datetime | None = None) -> dict[str, Any]:
-        counts = {"orders": 0, "applied": 0, "canceled": 0, "closed_shipped": 0, "active": 0, "errors": 0}
+        counts = {"orders": 0, "applied": 0, "canceled": 0, "partial_canceled": 0, "closed_shipped": 0, "active": 0, "errors": 0}
         for payload in payloads:
             try:
                 res = await self.ingest_order_payload(payload, now=now)
@@ -92,6 +98,8 @@ class Ledger:
                 action = res.get("state_action") or ""
                 if action == "CANCELED":
                     counts["canceled"] += 1
+                elif action in ("PARTIAL_CANCEL", "PARTIAL_CANCEL_PENDING"):
+                    counts["partial_canceled"] += 1
                 elif action == "CLOSED_SHIPPED":
                     counts["closed_shipped"] += 1
                 elif action == "ACTIVE":

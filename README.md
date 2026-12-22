@@ -6,14 +6,15 @@
 - 카페24 픽스콘 본점(`jyl0403`) 단독 연동입니다.
 - 재고 기준은 개별 고유번호(시리얼) 원장이고, 금액·가격을 바꾸는 기능은 두지 않습니다.
 
-## 상태 (2026-12-22 · v2 전면 리뉴얼 완료)
+## 상태 (2026-12-22 · v2 전면 리뉴얼 + 운영 보강 완료)
 
 **v2 완료** — 현장 피드백에 맞춰 **주문번호당 1장(자동 합포장 제거)** · **주문서 A4 인쇄(주문번호 QR)** · **1차 피킹 → 발송 대기(수동 짝짓기·송장) → 2차 검수(송장 → 주문서 바코드)** 흐름으로 전면 개편했습니다. 상세: `docs/V2_RENEWAL_20261222.md`.
+**운영 보강(2.3.0 · 004)** — 1차 피킹 **수동 확인**(스캔 생략: `+1 수동 확인`·`수량 전부 확인`·`전체 수동 확인`) · 발송 대기 **수령인 기준 자동 짝짓기**(이름+연락처+주소, 해제한 주문은 재자동묶임 방지) · **취소 확인 배너/버튼**(전체·부분 취소 경고 → `[취소 확인]`). 상세: `docs/V2_OPS_20261222.md`.
 **안전 모드(DRY_RUN) 유지** — 카페24 쓰기(재고 PUT·발송처리 POST·자동 배송완료)는 실제로 나가지 않습니다. 아날로 시스템과는 저장소·DB·서버가 분리되어 있습니다.
 
 - 웹앱(정적): 이 저장소 루트 (`index.html`, `assets/`, `test/`) → GitHub Pages `https://ajh080808-stack.github.io/fixcon-wms/`
 - Supabase: 프로젝트 `fixcon-wms` · 서울 리전 `ap-northeast-2` · ref `wakmikicathunrjqhgsa`
-- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` · `15.165.217.182` · `https://fixcon.analo.kr` (Caddy → 127.0.0.1:8081) · v0.3.0
+- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` · `15.165.217.182` · `https://fixcon.analo.kr` (Caddy → 127.0.0.1:8081) · v0.4.0
 - 서버 코드: `server/` (`app/`, `deploy/`, `migrations/`, `scripts/`, `tests/`)
 
 ### 주요 화면 (8탭)
@@ -24,13 +25,14 @@
 
 ### 테스트
 ```bash
-npm test                      # node test/run-all.mjs (파서·스캔·라벨 도면·시리얼 체크섬·투어 배치)
-cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 52개
+npm test                      # node test/run-all.mjs (파서·스캔·라벨 도면·시리얼 체크섬·투어 배치·취소 배지)
+cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 55개
 ```
 
 ### 2단계 산출물
-- `index.html`, `assets/app.js`, `assets/config.js`, `assets/styles.css`, `assets/lib/{auth,serial,logenexcel,labels,guide,tour,categories,stockexcel,parse}.js`
+- `index.html`, `assets/app.js`, `assets/config.js`, `assets/styles.css`, `assets/lib/{auth,serial,logenexcel,labels,guide,tour,categories,stockexcel,parse,cancel}.js`
 - `docs/UI_UPDATE_20261221.md` — 스포트라이트 투어·라벨 도면 미리보기·개별 송장 입력/수정·분류 연동 필터·재고 엑셀 변경 정리
+- `docs/V2_OPS_20261222.md` — 수동 확인·수령인 자동 짝짓기·취소 확인 배너 변경 정리(마이그레이션 004)
 - `server/migrations/002_fixcon_rpcs.sql` — security definer RPC·권한 체크(`wms_has_permission`)
 - `server/app/` — pollers(`cafe24-poller` 60s), ledger, outbox(`stock-outbox`), dispatch_batch, return_sync, cafe24_delivered, reconcile, wms_api, tracking, parsers, status_map, notify
 - `server/scripts/backup.sh`, `server/deploy/fixcon-backup.cron` (매일 03:20 `pg_dump` → `/opt/fixcon-backup/fixcon-YYYYMMDD.sql.gz`)

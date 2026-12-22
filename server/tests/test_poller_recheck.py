@@ -87,6 +87,30 @@ async def test_active_recheck_respects_interval_unless_forced(settings):
     assert len(client.gets) == 3
 
 
+async def test_active_recheck_counts_partial_cancel_and_unacked(settings):
+    repo = RecheckRepo(["O1", "O2"])
+    orders = {
+        "O1": make_order_payload(order_id="O1", item_status="N20"),
+        "O2": make_order_payload(order_id="O2", item_status="N20"),
+    }
+
+    class PartialLedger(FakeLedger):
+        async def ingest_order_payload(self, payload, *, now=None):
+            oid = payload.get("order_id")
+            self.calls.append((oid, now))
+            if oid == "O1":
+                return {"applied": True, "order_id": oid, "state_action": "PARTIAL_CANCEL", "cancel_unacked": True}
+            return {"applied": True, "order_id": oid, "state_action": "ACTIVE", "cancel_unacked": False}
+
+    poller = Cafe24Poller(FakeClient(orders), PartialLedger(), repo, settings)
+    summary = await poller.recheck_active(now=NOW, force=True, limit=50)
+    assert summary["partial_canceled"] == 1
+    assert summary["cancel_unacked"] == 1
+    assert summary["canceled"] == 0
+    assert summary["active"] == 1
+    assert summary["checked"] == 2
+
+
 async def test_active_recheck_counts_errors(settings):
     repo = RecheckRepo(["BAD", "O1"])
     client = FakeClient({"O1": make_order_payload(order_id="O1", item_status="N20")})

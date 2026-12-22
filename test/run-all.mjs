@@ -5,4 +5,5 @@ import './labels-test.mjs';
 import './parse-test.mjs';
 import './tour-test.mjs';
 import './categories-test.mjs';
+import './cancel-test.mjs';
 console.log('ALL NODE TESTS PASSED');

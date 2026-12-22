@@ -2278,3 +2278,45 @@ div.fc-kpi:hover { border-color: var(--line); }
   .order-head { gap: 5px; }
   .order-oid { word-break: break-all; }
 }
+
+/* ---------- v2 운영 보강: 수동 확인 · 자동 짝짓기 배지 · 취소 확인 배너 ---------- */
+.tab-badge.cancel { display: inline-block; margin-left: 5px; min-width: 16px; padding: 0 5px; border-radius: 9px; background: #dc2626; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center; vertical-align: 1px; }
+.tabbtn .tab-badge.cancel { margin-left: 3px; vertical-align: 0; }
+.badge.auto { background: #dff5ef; color: #0b6b57; }
+.badge.manual { background: #eef1f4; color: #47535f; }
+.pick-line-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: 0 0 auto; }
+.pick-manual-tag { font-size: 11px; font-weight: 700; color: #0b6b57; background: #dff5ef; border-radius: 3px; padding: 0 5px; white-space: nowrap; }
+.pick-manual-btns { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.pick-manual-hint { font-size: 12px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 6px 9px; margin-bottom: 8px; line-height: 1.45; }
+.order-card.is-cancel { border-color: #dc2626; box-shadow: 0 0 0 2px rgba(220,38,38,.16); animation: none; }
+.cancel-banner { background: #fef2f2; border: 2px solid #dc2626; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; }
+.cancel-banner-head { font-weight: 800; color: #991b1b; font-size: 14px; margin-bottom: 8px; }
+.cancel-banner-head b { color: #dc2626; }
+.cancel-cards { display: flex; flex-direction: column; gap: 8px; }
+.cancel-card { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; background: #fff; border: 1px solid #f0b4b4; border-left: 6px solid #dc2626; border-radius: 5px; padding: 8px 10px; }
+.cancel-card.partial { border-left-color: #d97706; border-color: #f1cf9a; background: #fffbf3; }
+.cancel-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+.cancel-mark { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: #dc2626; color: #fff; font-weight: 900; font-size: 13px; }
+.cancel-card.partial .cancel-mark { background: #d97706; }
+.cancel-title { font-weight: 800; color: #991b1b; font-size: 14px; }
+.cancel-card.partial .cancel-title { color: #92400e; }
+.cancel-card-head .oid { font-family: var(--mono); font-size: 16px; font-weight: 700; }
+.cancel-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.cancel-items { display: flex; flex-wrap: wrap; gap: 5px; font-size: 12px; align-items: center; }
+.cancel-item { background: #fee2e2; color: #991b1b; border-radius: 3px; padding: 1px 6px; }
+.cancel-pick-note { font-size: 12.5px; font-weight: 700; color: #b91c1c; background: #fee2e2; border-radius: 4px; padding: 4px 8px; }
+.cancel-card-actions { display: flex; align-items: center; gap: 6px; }
+.cancel-card-actions .btn.danger { border-color: #dc2626; color: #fff; background: #dc2626; }
+.cancel-card-actions .btn.danger:hover { background: #b91c1c; }
+@media (max-width: 760px) {
+  .cancel-card-actions { width: 100%; }
+  .cancel-card-actions .btn { width: 100%; }
+  .pick-manual-btns { justify-content: flex-end; }
+  /* 모바일 피킹 줄: 품목명이 찌그러지지 않게 수량·버튼을 아래 줄로 내린다 */
+  .pick-line { flex-wrap: wrap; }
+  .pick-line-main { flex: 1 1 150px; }
+  .pick-line-side { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px; border-top: 1px dashed var(--line-soft); padding-top: 6px; margin-top: 2px; }
+  .pick-line-side .pick-line-count { margin-right: auto; }
+  .pick-manual-btns { flex: 1 1 100%; justify-content: flex-start; }
+  .pick-manual-btns .btn { height: 36px; padding: 0 10px; }
+}

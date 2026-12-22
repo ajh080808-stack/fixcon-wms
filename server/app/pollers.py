@@ -209,6 +209,7 @@ class Cafe24Poller:
         order_ids = [r["order_id"] for r in rows]
         summary: dict[str, Any] = {
             "checked": 0, "applied": 0, "closed_shipped": 0, "canceled": 0,
+            "partial_canceled": 0, "cancel_unacked": 0,
             "active": 0, "errors": 0, "candidates": len(order_ids),
         }
         for oid in order_ids:
@@ -223,19 +224,25 @@ class Cafe24Poller:
                     summary["closed_shipped"] += 1
                 elif action == "CANCELED":
                     summary["canceled"] += 1
+                elif action in ("PARTIAL_CANCEL", "PARTIAL_CANCEL_PENDING"):
+                    summary["partial_canceled"] += 1
                 elif action == "ACTIVE":
                     summary["active"] += 1
+                if res.get("cancel_unacked"):
+                    summary["cancel_unacked"] += 1
             except Exception as exc:
                 summary["errors"] += 1
                 log.warning("active recheck %s failed: %s", oid, exc)
         self._last_active_recheck = now
         self.active_recheck_summary = summary
-        if summary["closed_shipped"] or summary["canceled"]:
+        if summary["closed_shipped"] or summary["canceled"] or summary["partial_canceled"]:
             await self.repo.log(
                 LogEntry(
                     direction="SYSTEM", action="CAFE24_RECHECK_CLOSE", status="OK",
                     platform="CAFE24", store_id=self.settings.cafe24.store_id,
-                    message=f"active recheck closed_shipped={summary['closed_shipped']} canceled={summary['canceled']} checked={summary['checked']}",
+                    message=f"active recheck closed_shipped={summary['closed_shipped']} canceled={summary['canceled']} "
+                            f"partial_canceled={summary['partial_canceled']} cancel_unacked={summary['cancel_unacked']} "
+                            f"checked={summary['checked']}",
                 )
             )
         return summary

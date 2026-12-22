@@ -75,6 +75,32 @@ async def test_ledger_v2_unpaid_passes_state_but_no_reserve(settings, repo):
     assert res["applied"] is True
 
 
+async def test_ledger_v2_partial_cancel_marks_partial_and_reports_unacked(settings, repo):
+    repo.rpc_results["fc_apply_order_state"] = {
+        "ok": True, "action": "PARTIAL_CANCEL", "stage": "PICKING", "cancel_kind": "PARTIAL"
+    }
+    ledger = Ledger(repo, settings)
+    res = await ledger.ingest_order_payload(
+        make_order_payload(qty=3, canceled=1, item_status="N20"), now=NOW
+    )
+    calls = _state_calls(repo)
+    assert calls and calls[0][1][2] is False  # 전체 취소는 아니다
+    assert res["canceled"] is False
+    assert res["partial_canceled"] is True
+    assert res["state_action"] == "PARTIAL_CANCEL"
+
+
+async def test_ledger_v2_full_cancel_reports_unacked_warning(settings, repo):
+    repo.rpc_results["fc_apply_order_state"] = {
+        "ok": True, "action": "CANCELED", "stage": "CANCELED", "cancel_kind": "FULL", "cancel_unacked": True
+    }
+    ledger = Ledger(repo, settings)
+    res = await ledger.ingest_order_payload(make_order_payload(qty=2, canceled=2, item_status="C40"), now=NOW)
+    assert res["canceled"] is True
+    assert res["partial_canceled"] is False
+    assert res["cancel_unacked"] is True
+
+
 async def test_ingest_orders_counts_and_error_isolation(settings, repo):
     ledger = Ledger(repo, settings)
 
