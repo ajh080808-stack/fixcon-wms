@@ -26,6 +26,7 @@ import {
   planPreprintBatches, buildPreprintQueueBatches, preprintSummary, newPreprintRequestKey
 } from './lib/bulklabel.js';
 import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
+import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -318,14 +319,35 @@ async function rpc(name, args) {
   return data;
 }
 
+/* v2.9.8: Supabase 세션 토큰 자동 갱신(401 대비). refreshSession() 1회 성공하면 새 access_token 을 돌려준다. */
+async function refreshApiSession() {
+  try {
+    const { data, error } = await sb.auth.refreshSession();
+    const session = data && data.session;
+    if (error || !session || !session.access_token) return '';
+    state.session = session;
+    if (session.user) state.user = session.user;
+    return session.access_token;
+  } catch (e) { return ''; }
+}
+
 async function api(path, opts) {
-  const token = state.session && state.session.access_token;
+  let token = state.session && state.session.access_token;
   if (!token) throw new Error('로그인이 필요합니다');
-  const res = await fetch((CFG.syncUrl || '').replace(/\/$/, '') + path, {
-    method: (opts && opts.method) || 'GET',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+  const url = (CFG.syncUrl || '').replace(/\/$/, '') + path;
+  const method = (opts && opts.method) || 'GET';
+  const send = (tk) => fetch(url, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tk },
     body: opts && opts.body ? JSON.stringify(opts.body) : undefined
   });
+  let res = await send(token);
+  if (res.status === 401) {
+    // v2.9.8: 만료 토큰 401 → refreshSession() 1회 후 같은 요청을 한 번만 다시 보낸다.
+    // fixcon-sync 는 401 을 인증 단계에서 돌려주므로 잡이 만들어지기 전 상태가 확정 — POST /wms/dispatch/** 재호출도 안전(중복 전송 없음).
+    const fresh = await refreshApiSession();
+    if (fresh) res = await send(fresh);
+  }
   let body = null;
   try { body = await res.json(); } catch (e) { body = null; }
   if (!res.ok) {
@@ -1968,6 +1990,125 @@ function readyDispatchTargets(useSelection) {
   return eligible;
 }
 
+/* ---------- v2.9.8: 비동기 발송처리 잡 진행률 폴링 ----------
+   POST /wms/dispatch/batch 는 이제 즉시 {ok, job_id, status, started} 만 돌려주고 실행은 서버 백그라운드가 맡는다.
+   여기서는 1.5초 간격 GET /wms/dispatch/jobs/{job_id} 로 진행률을 그리고 DONE/PARTIAL/FAILED 에서 결과 모달을 띄운다. */
+const DISPATCH_POLL_MS = 1500;
+const DISPATCH_POLL_MAX_MS = 10 * 60 * 1000;
+
+function dispatchProgressHtml() {
+  return '<div class="dispatch-progress" id="dispatchProgress" hidden>' +
+    '<div class="dp-head"><span class="dp-spin" aria-hidden="true"></span><b id="dispatchProgressText">전송 중… 0 / 0장 (성공 0 · 실패 0)</b></div>' +
+    '<div class="dp-bar" id="dispatchProgressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="dispatchProgressFill"></span></div>' +
+    '<div class="dp-note small" id="dispatchProgressNote">카페24로 전송 중입니다… 결과가 나오면 자동으로 표시됩니다.</div>' +
+  '</div>';
+}
+
+/* GET /wms/dispatch/jobs/{job_id} 응답(job + items) → 진행률 계산(assets/lib/dispatchprogress.js) */
+function renderDispatchProgress(ctl, stats) {
+  const box = $('#dispatchProgress', ctl.modal);
+  if (!box) return;
+  box.hidden = false;
+  const pct = stats.total ? Math.min(100, Math.round((stats.done / stats.total) * 100)) : 0;
+  const text = $('#dispatchProgressText', ctl.modal);
+  if (text) text.textContent = dispatchProgressText(stats);
+  const fill = $('#dispatchProgressFill', ctl.modal);
+  if (fill) fill.style.width = pct + '%';
+  const bar = $('#dispatchProgressBar', ctl.modal);
+  if (bar) bar.setAttribute('aria-valuenow', String(pct));
+  const note = $('#dispatchProgressNote', ctl.modal);
+  if (note) note.textContent = '카페24로 전송 중입니다… 결과가 나오면 자동으로 표시됩니다.';
+}
+
+function showDispatchProgressInModal(ctl, show) {
+  const box = $('#dispatchProgress', ctl.modal);
+  if (box) box.hidden = !show;
+  ['.dispatch-table', '.dispatch-warn'].forEach((sel) => {
+    $$(sel, ctl.modal).forEach((el) => { el.hidden = !!show; });
+  });
+}
+
+function setDispatchModalBusy(ctl, btnId, busy, busyText) {
+  const btn = $('#' + btnId, ctl.modal);
+  if (btn) { btn.disabled = !!busy; if (busyText) btn.textContent = busyText; }
+  const cancel = $('.modal-foot .btn.ghost', ctl.modal);
+  if (cancel) cancel.disabled = !!busy;
+}
+
+function markDispatchChecking(ctl, message) {
+  showDispatchProgressInModal(ctl, true);
+  const text = $('#dispatchProgressText', ctl.modal);
+  if (text) text.textContent = '전송 결과를 확인 중입니다…';
+  const note = $('#dispatchProgressNote', ctl.modal);
+  if (note && message) note.textContent = message;
+}
+
+/* 1.5초 간격 GET /wms/dispatch/jobs/{job_id}. DONE/PARTIAL/FAILED 도착 시 detail 반환.
+   폴링 중 일시적인 Failed to fetch 는 '전송 결과를 확인 중입니다…' 로 안내하고 재시도한다. */
+async function watchDispatchJob(jobId, onProgress) {
+  const started = Date.now();
+  let netFails = 0;
+  for (;;) {
+    let detail;
+    try {
+      detail = await api('/wms/dispatch/jobs/' + jobId);
+      netFails = 0;
+    } catch (err) {
+      if (isNetworkError(err) && netFails < 8) {
+        netFails += 1;
+        if (onProgress) onProgress(null);
+        await new Promise((r) => setTimeout(r, DISPATCH_POLL_MS));
+        continue;
+      }
+      throw err;
+    }
+    const stats = dispatchDetailStats(detail);
+    if (onProgress) onProgress(stats);
+    if (stats.finished) return detail;
+    if (Date.now() - started > DISPATCH_POLL_MAX_MS) {
+      const err = new Error('전송 결과를 확인 중입니다… 결과가 늦어지면 [카페24 발송처리 잡]에서 확인해 주세요.');
+      err.status = 0; err.pollTimeout = true; err.jobId = jobId;
+      throw err;
+    }
+    await new Promise((r) => setTimeout(r, DISPATCH_POLL_MS));
+  }
+}
+
+/* POST 가 Failed to fetch 로 끊겼을 때: GET /wms/dispatch/jobs?limit=1 로 방금 만든 잡을 찾는다 */
+async function findRecentDispatchJob(sinceMs) {
+  try {
+    const res = await api('/wms/dispatch/jobs?limit=1');
+    const job = (res && res.jobs && res.jobs[0]) || null;
+    if (!job || !job.job_id) return null;
+    const t = new Date(job.requested_at || 0).getTime();
+    if (!Number.isFinite(t) || t < sinceMs - 15000) return null;
+    return job;
+  } catch (e) { return null; }
+}
+
+/* 비동기 잡을 모달에서 추적 → DONE/PARTIAL/FAILED 면 결과 모달 + 목록 갱신 */
+async function runDispatchJobInModal(ctl, jobId, opts) {
+  showDispatchProgressInModal(ctl, true);
+  setDispatchModalBusy(ctl, opts.btnId, true, opts.busyText || '전송 중…');
+  const detail = await watchDispatchJob(jobId, (stats) => {
+    if (!stats) { markDispatchChecking(ctl, '연결이 잠시 끊겼습니다. 전송 결과를 확인 중입니다…'); return; }
+    renderDispatchProgress(ctl, stats);
+  });
+  ctl.close();
+  showDispatchResult(dispatchResultFromDetail(detail));
+  await opts.after();
+}
+
+function handleDispatchWatchError(ctl, err, btnId, errEl) {
+  const msg = (err && err.message) || '전송 결과를 확인 중입니다…';
+  markDispatchChecking(ctl, (err && err.pollTimeout) ? msg : '전송 결과를 확인 중입니다… 잠시 후 [카페24 발송처리 잡]에서 최근 잡을 확인해 주세요.');
+  setDispatchModalBusy(ctl, btnId, true, '전송 결과 확인 중…');
+  const cancel = $('.modal-foot .btn.ghost', ctl.modal);
+  if (cancel) cancel.disabled = false;
+  if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+  if (!(err && err.pollTimeout)) { playErr(); toast('전송 결과를 확인 중입니다…', 'err', 4200); }
+}
+
 function openDispatchConfirmModal() {
   const useSel = !!(state.ready.selected && state.ready.selected.size);
   const targets = readyDispatchTargets(true);
@@ -1996,6 +2137,7 @@ function openDispatchConfirmModal() {
     '<div class="table-wrap dispatch-table"><table class="table"><thead><tr><th>묶음</th><th>주문번호</th><th>수령인</th><th>송장번호</th></tr></thead><tbody>' +
       rows.join('') +
     '</tbody></table></div>' +
+    dispatchProgressHtml() +
     '<div class="form-error error-box" id="dispatchConfirmError" hidden></div>' +
   '</div>';
   const ctl = showModal({
@@ -2012,30 +2154,59 @@ function openDispatchConfirmModal() {
   confirmBtn.addEventListener('click', async () => {
     const errEl = $('#dispatchConfirmError', ctl.modal);
     if (errEl) errEl.hidden = true;
-    confirmBtn.disabled = true;
-    confirmBtn.textContent = '카페24 전송 중…';
+    const sinceMs = Date.now();
+    setDispatchModalBusy(ctl, 'dispatchConfirmBtn', true, '카페24 전송 중…');
+    let res;
     try {
       // ★ 오직 이 버튼([확인 후 실제 카페24 전송])을 눌렀을 때만 confirmed:true 로 실제 전송 API 를 호출한다.
-      const res = await api('/wms/dispatch/batch', {
+      res = await api('/wms/dispatch/batch', {
         method: 'POST',
         body: { shipment_ids: targets.map((g) => Number(g.ship.shipment_id)), scope: 'ready', confirmed: true }
       });
-      ctl.close();
-      showDispatchResult(res);
-      await loadReady();
     } catch (err) {
+      if (isNetworkError(err)) {
+        // v2.9.8: 504/CORS 누락·네트워크 끊김은 TypeError(Failed to fetch)로 온다 — 겁주는 영문 대신 확인 중 안내
+        markDispatchChecking(ctl, '전송 결과를 확인 중입니다… 카페24 전송은 서버에서 계속 진행 중일 수 있습니다.');
+        setDispatchModalBusy(ctl, 'dispatchConfirmBtn', true, '전송 결과 확인 중…');
+        const job = await findRecentDispatchJob(sinceMs);
+        if (job) {
+          try {
+            await runDispatchJobInModal(ctl, job.job_id, { btnId: 'dispatchConfirmBtn', busyText: '전송 결과 확인 중…', after: loadReady });
+          } catch (err2) { handleDispatchWatchError(ctl, err2, 'dispatchConfirmBtn', errEl); }
+          return;
+        }
+        setDispatchModalBusy(ctl, 'dispatchConfirmBtn', false, '확인 후 실제 카페24 전송');
+        if (errEl) {
+          errEl.textContent = '전송 결과를 확인 중입니다… 잠시 후 [카페24 발송처리 잡]에서 최근 잡을 확인해 주세요. (다시 누르지 마세요)';
+          errEl.hidden = false;
+        }
+        return;
+      }
       playErr();
       if (errEl) { errEl.textContent = err.message || '전송하지 못했습니다'; errEl.hidden = false; }
-      confirmBtn.disabled = false;
-      confirmBtn.textContent = '확인 후 실제 카페24 전송';
+      setDispatchModalBusy(ctl, 'dispatchConfirmBtn', false, '확인 후 실제 카페24 전송');
       toast(err.message || '카페24 전송 실패', 'err', 4200);
+      return;
     }
+    try {
+      if (res && res.job_id && res.started) {
+        // v2.9.8: 비동기 잡 → 1.5초 폴링하며 진행률 표시 후 결과 모달
+        await runDispatchJobInModal(ctl, res.job_id, { btnId: 'dispatchConfirmBtn', busyText: '카페24 전송 중…', after: loadReady });
+      } else {
+        // 구버전 서버(동기 응답) 호환
+        ctl.close();
+        showDispatchResult(res);
+        await loadReady();
+      }
+    } catch (err) { handleDispatchWatchError(ctl, err, 'dispatchConfirmBtn', errEl); }
   });
 }
 
 /* ---------- 실패 항목 재전송 — 2단계 확인 모달 ---------- */
 function openRetryConfirmModal(jobId) {
-  const body = '<div class="dispatch-warn">잡 #' + esc(jobId) + ' 의 실패·거절 항목을 다시 카페24로 실제 전송합니다. 실패 항목만 다시 시도하며, 이미 발송된 항목은 건너뜁니다.</div>';
+  const body = '<div class="dispatch-warn">잡 #' + esc(jobId) + ' 의 실패·거절 항목을 다시 카페24로 실제 전송합니다. 실패 항목만 다시 시도하며, 이미 발송된 항목은 건너뜁니다.</div>' +
+    dispatchProgressHtml() +
+    '<div class="form-error error-box" id="dispatchConfirmError" hidden></div>';
   const ctl = showModal({
     title: '실패 항목 재전송 — 최종 확인', bodyHtml: body, narrow: true,
     footHtml: '<button class="btn primary" type="button" id="retryConfirmBtn">확인 후 재전송</button><button class="btn ghost" type="button" id="retryCancelBtn">취소</button>',
@@ -2045,13 +2216,35 @@ function openRetryConfirmModal(jobId) {
   $('#retryCancelBtn', ctl.modal).addEventListener('click', ctl.close);
   const btn = $('#retryConfirmBtn', ctl.modal);
   btn.addEventListener('click', async () => {
-    btn.disabled = true;
+    const errEl = $('#dispatchConfirmError', ctl.modal);
+    if (errEl) errEl.hidden = true;
+    setDispatchModalBusy(ctl, 'retryConfirmBtn', true, '재전송 중…');
+    let res;
     try {
-      const res = await api('/wms/dispatch/jobs/' + jobId + '/retry', { method: 'POST', body: { confirmed: true } });
-      ctl.close();
-      showDispatchResult(res);
-      await reloadActiveTab();
-    } catch (err) { playErr(); toast(err.message || '재전송 실패', 'err', 4000); btn.disabled = false; }
+      res = await api('/wms/dispatch/jobs/' + jobId + '/retry', { method: 'POST', body: { confirmed: true } });
+    } catch (err) {
+      if (isNetworkError(err)) {
+        markDispatchChecking(ctl, '전송 결과를 확인 중입니다… 재전송은 서버에서 계속 진행 중일 수 있습니다.');
+        try {
+          await runDispatchJobInModal(ctl, jobId, { btnId: 'retryConfirmBtn', busyText: '재전송 중…', after: reloadActiveTab });
+        } catch (err2) { handleDispatchWatchError(ctl, err2, 'retryConfirmBtn', errEl); }
+        return;
+      }
+      playErr();
+      if (errEl) { errEl.textContent = err.message || '재전송하지 못했습니다'; errEl.hidden = false; }
+      setDispatchModalBusy(ctl, 'retryConfirmBtn', false, '확인 후 재전송');
+      toast(err.message || '재전송 실패', 'err', 4000);
+      return;
+    }
+    try {
+      if (res && res.job_id && res.started) {
+        await runDispatchJobInModal(ctl, res.job_id, { btnId: 'retryConfirmBtn', busyText: '재전송 중…', after: reloadActiveTab });
+      } else {
+        ctl.close();
+        showDispatchResult(res);
+        await reloadActiveTab();
+      }
+    } catch (err) { handleDispatchWatchError(ctl, err, 'retryConfirmBtn', errEl); }
   });
 }
 
@@ -2413,6 +2606,7 @@ function showDispatchResult(res) {
     '<div><span>이미 발송(ALREADY_SENT)</span><b>' + esc(res.already || 0) + '</b></div>' +
     '<div><span>거절(REFUSED)</span><b>' + esc(res.refused || 0) + '</b></div>' +
     '<div><span>실패(FAILED)</span><b>' + esc(res.failed || 0) + '</b></div>' +
+    (res.skipped ? '<div><span>DRY_RUN 기록(SKIPPED)</span><b>' + esc(res.skipped) + '</b></div>' : '') +
     '<div><span>DRY_RUN(안전모드)</span><b>' + esc(res.dry_run === true ? '예 — 실제 전송 안 함' : (res.dry_run || 0)) + '</b></div>' +
     '</div>'];
   if (dry) lines.push('<p class="muted" style="margin-top:10px">서버 안전 모드(DISPATCH_DRY_RUN=true)입니다. 카페24로 실제 발송처리 POST 는 보내지 않았고, 보낼 내용만 기록했습니다.</p>');

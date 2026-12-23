@@ -1,6 +1,8 @@
 """v0.7.0(v2.9) — 웹앱 확인 모달 승인(confirmed=true) 없이는 카페24 발송처리 API 가 동작하지 않는다."""
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 
 from app.main import create_app
@@ -38,7 +40,8 @@ async def test_batch_without_confirmed_is_rejected(settings, repo):
             assert not any(c[0] == "dispatch_job_create" for c in repo.calls)
 
 
-async def test_batch_with_confirmed_true_creates_marks_and_runs(settings, repo, client):
+async def test_batch_with_confirmed_true_returns_job_and_runs_in_background(settings, repo, client):
+    """v0.8.0(v2.9.8): 확인된 요청은 즉시 {ok, job_id, status} 를 돌려주고 실행은 백그라운드 태스크가 맡는다."""
     settings.dispatch_dry_run = True
     repo.job_items = [job_item()]
     client.orders["O1"] = make_order_payload(order_id="O1", item_code="O1-ITEM1")
@@ -51,11 +54,47 @@ async def test_batch_with_confirmed_true_creates_marks_and_runs(settings, repo, 
             assert r.status_code == 200, r.text
             body = r.json()
             assert body["ok"] is True and body["dry_run"] is True and body["job_id"] == 1
-            assert body["processed"] == 1 and body["sent"] == 0  # 서버 안전 모드: 실제 POST 없이 기록만
+            # 비동기 접수 — 처리 결과(processed/sent)가 아니라 잡 상태를 즉시 돌려준다
+            assert body["status"] == "QUEUED" and body["started"] is True
+            assert body["shipment_count"] == 1 and body["order_count"] == 1
+            assert "processed" not in body
             marks = [c for c in repo.calls if c[0] == "dispatch_job_confirm"]
             assert marks and marks[0][1] == (1, "op@fixcon.co.kr")
             assert repo.jobs[1]["confirmed_at"] and repo.jobs[1]["confirmed_by"] == "op@fixcon.co.kr"
+            # 백그라운드 태스크가 카페24 처리를 마칠 때까지 기다린다
+            tasks = list(app.state.dispatch._tasks)
+            assert tasks, "background task must be scheduled"
+            await asyncio.gather(*tasks)
+            assert any(c[0] == "fc_dispatch_job_begin" for c in repo.calls)
+            assert any(c[0] == "fc_confirm_dispatch_result" for c in repo.calls)
             # dry_run 이므로 실제 POST 없음
+            assert client.post_calls == []
+            # 프론트가 1.5초 간격으로 폴링하는 잡 상세 조회
+            d = await ac.get("/wms/dispatch/jobs/1", headers=AUTH)
+            assert d.status_code == 200, d.text
+            detail = d.json()
+            assert detail["ok"] is True and detail["job"]["job_id"] == 1
+            assert len(detail["items"]) == 1 and detail["dry_run"] is True
+
+
+async def test_retry_endpoint_confirmed_returns_job_id_immediately(settings, repo, client):
+    """v0.8.0(v2.9.8): 재시도도 비동기 — 즉시 job_id/status 를 돌려준다."""
+    settings.dispatch_dry_run = True
+    repo.job_items = [job_item(status="FAILED")]
+    repo.jobs[1] = {"job_id": 1, "status": "PARTIAL", "confirmed_at": "2026-12-23T00:00:00Z",
+                    "trigger_type": "MANUAL"}
+    app = await _client_for(settings, repo)
+    async with app.router.lifespan_context(app):
+        app.state.dispatch.client = client
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as ac:
+            r = await ac.post("/wms/dispatch/jobs/1/retry", json={"confirmed": True}, headers=AUTH)
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["ok"] is True and body["job_id"] == 1 and body["started"] is True
+            assert body["status"] == "QUEUED" and body["dry_run"] is True
+            tasks = list(app.state.dispatch._tasks)
+            assert tasks
+            await asyncio.gather(*tasks)
             assert client.post_calls == []
 
 
@@ -98,7 +137,7 @@ async def test_health_reports_confirm_required_and_auto_retry(settings, repo):
             r = await ac.get("/health")
             assert r.status_code == 200
             body = r.json()
-            assert body["version"] == "0.7.0"
+            assert body["version"] == "0.8.0"
             assert body["dispatch"]["dry_run"] is False
             assert body["dispatch"]["confirm_required"] is True
             assert body["dispatch"]["auto_retry_enabled"] is False

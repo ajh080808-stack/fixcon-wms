@@ -13,8 +13,9 @@ fixcon.analo.kr {
 		health_uri /health
 		health_interval 30s
 		transport http {
-			read_timeout 60s
-			write_timeout 60s
+			# v2.9.8(2026-12-23): 일괄 전송 비동기 잡 + 300초 상한 (기존 60s → 504/CORS 누락 → Failed to fetch 재발 방지)
+			read_timeout 300s
+			write_timeout 300s
 		}
 	}
 

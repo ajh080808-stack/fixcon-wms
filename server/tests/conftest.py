@@ -43,6 +43,11 @@ class FakeRepo:
     async def log(self, entry) -> None:
         self.logs.append(entry)
 
+    async def execute(self, sql, *args):
+        # retry_job 이 repo.pool.execute(...) 로 trigger_type 을 바꿀 때 쓰는 대역
+        self.calls.append(("execute", (sql, args)))
+        return "OK"
+
     async def rpc(self, fn: str, *args: Any) -> Any:
         self.calls.append((fn, args))
         res = self.rpc_results.get(fn)

@@ -150,9 +150,11 @@ async def wms_dispatch_batch(payload: DispatchBatchRequest, request: Request) ->
     if service is None:
         return _error("disabled", "서버에 발송처리 기능이 준비되지 않았습니다")
     ids = payload.shipment_ids if payload.shipment_ids else None
+    # v0.8.0(v2.9.8): 비동기 잡(background=True) — 즉시 {ok, job_id, status, ...} 반환,
+    # 실행은 백그라운드 태스크가 맡는다. 프론트는 GET /wms/dispatch/jobs/{job_id} 를 1.5초마다 폴링.
     result = await service.create_and_run(
         shipment_ids=ids, scope=payload.scope or "packed", requested_by=email or user_id,
-        trigger_type="MANUAL", background=False,
+        trigger_type="MANUAL", background=True,
         confirmed=bool(payload.confirmed), operator=payload.operator or email or user_id,
     )
     if not result.get("ok"):
@@ -176,7 +178,7 @@ async def wms_dispatch_shipment(payload: DispatchShipmentRequest, request: Reque
         return _error("disabled", "서버에 발송처리 기능이 준비되지 않았습니다")
     result = await service.create_and_run(
         shipment_ids=[payload.shipment_id], scope="single", requested_by=email or user_id,
-        trigger_type="SINGLE", background=False,
+        trigger_type="SINGLE", background=True,
         confirmed=bool(payload.confirmed), operator=payload.operator or email or user_id,
     )
     if not result.get("ok"):
@@ -225,8 +227,9 @@ async def wms_dispatch_retry(job_id: int, request: Request, payload: DispatchRet
     if service is None:
         return _error("disabled", "서버에 발송처리 기능이 준비되지 않았습니다")
     body = payload or DispatchRetryRequest()
+    # v0.8.0(v2.9.8): 재시도도 비동기 잡 — 즉시 job_id 반환 후 폴링.
     result = await service.retry_job(
-        job_id, background=False, confirmed=bool(body.confirmed),
+        job_id, background=True, confirmed=bool(body.confirmed),
         operator=body.operator or email or user_id,
     )
     if not result.get("ok"):
@@ -311,7 +314,7 @@ async def wms_box_reconcile(payload: BoxReconcileRequest, request: Request) -> J
     # 이미 발송처리됐는지(ALREADY_SENT)·거절 사유를 재확인한다.
     result = await service.create_and_run(
         shipment_ids=[payload.shipment_id], scope="reconcile",
-        requested_by=f"reconcile:{email or user_id}", trigger_type="SINGLE", background=False,
+        requested_by=f"reconcile:{email or user_id}", trigger_type="SINGLE", background=True,
         confirmed=bool(payload.confirmed), operator=payload.operator or email or user_id,
     )
     if not result.get("ok"):

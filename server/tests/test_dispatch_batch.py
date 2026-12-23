@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import time
+
 from app.dispatch_batch import DispatchBatchService, DispatchRetryWorker
 from tests.conftest import NOW, make_order_payload
 
@@ -266,3 +269,59 @@ async def test_create_and_run_blocks_when_pending_cancel(settings, repo, client)
     assert res["ok"] is False and res["error"] == "pending_cancel"
     assert "O9" in res["message"]
     assert not any(c[0] == "dispatch_job_create" for c in repo.calls)
+
+
+# ---------------------------------------------------------------------------
+# v0.8.0(v2.9.8): 비동기 일괄 전송 — 요청은 즉시 job_id 를 돌려주고 실행은 백그라운드
+# ---------------------------------------------------------------------------
+async def test_create_and_run_background_returns_immediately(settings, repo, client):
+    """카페24 응답이 느려도 POST 핸들러는 기다리지 않는다(동기 91.6초 → Caddy 504 재발 방지)."""
+    settings.dispatch_dry_run = False
+    repo.job_items = [job_item()]
+    client.orders["O1"] = make_order_payload(order_id="O1", item_code="O1-ITEM1")
+    gate = asyncio.Event()
+    orig_get_order = client.get_order
+
+    async def slow_get_order(order_id):
+        await gate.wait()
+        return await orig_get_order(order_id)
+
+    client.get_order = slow_get_order
+    svc = DispatchBatchService(repo, settings, client)
+    t0 = time.monotonic()
+    res = await svc.create_and_run(
+        shipment_ids=[5], requested_by="op@fixcon.co.kr", trigger_type="MANUAL",
+        background=True, confirmed=True, operator="op@fixcon.co.kr",
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5, f"background=True must return immediately (took {elapsed:.2f}s)"
+    assert res["ok"] is True and res["job_id"] == 1
+    assert res["status"] == "QUEUED" and res["started"] is True
+    assert res["shipment_count"] == 1 and res["order_count"] == 1
+    # 승인 기록은 응답 전에 끝나 있고, 카페24 처리는 아직 시작 전(게이트 대기)
+    assert repo.jobs[1]["confirmed_at"] and repo.jobs[1]["confirmed_by"] == "op@fixcon.co.kr"
+    assert client.post_calls == []
+    tasks = list(svc._tasks)
+    assert len(tasks) == 1 and tasks[0].get_name() == "dispatch-job-1"
+    gate.set()
+    await asyncio.gather(*tasks)
+    assert len(client.post_calls) == 1
+    assert any(c[0] == "fc_confirm_dispatch_result" for c in repo.calls)
+    assert not svc._tasks  # 완료 콜백이 태스크를 정리
+
+
+async def test_retry_job_background_returns_job_id_and_runs(settings, repo, client):
+    settings.dispatch_dry_run = False
+    repo.job_items = [job_item(status="FAILED")]
+    repo.jobs[1] = {"job_id": 1, "status": "PARTIAL", "confirmed_at": "2026-12-23T00:00:00Z",
+                    "confirmed_by": "tester", "trigger_type": "MANUAL"}
+    client.orders["O1"] = make_order_payload(order_id="O1", item_code="O1-ITEM1")
+    svc = DispatchBatchService(repo, settings, client)
+    res = await svc.retry_job(1, background=True, confirmed=True, operator="op@fixcon.co.kr")
+    assert res["ok"] is True and res["job_id"] == 1 and res["reset"] == 1
+    assert res["status"] == "QUEUED" and res["started"] is True
+    tasks = list(svc._tasks)
+    assert len(tasks) == 1 and tasks[0].get_name() == "dispatch-retry-1"
+    await asyncio.gather(*tasks)
+    assert len(client.post_calls) == 1
+    assert not svc._tasks

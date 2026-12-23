@@ -144,13 +144,27 @@ class DispatchBatchService:
         # 승인 기록(confirmed_at/confirmed_by) — run_job 은 이 기록이 없는 잡을 실행하지 않는다(이중 가드)
         await self._mark_confirmed(job_id, operator or requested_by)
         if background:
-            task = asyncio.create_task(self.run_job(job_id), name=f"dispatch-job-{job_id}")
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-            return {"ok": True, "job_id": job_id, "started": True,
+            # v0.8.0(v2.9.8): 비동기 잡 — 요청은 즉시 job_id 를 돌려주고 실행은 백그라운드 태스크가 맡는다.
+            # (서버 동기 순차 처리 91.6초 > Caddy 60초 → 504/CORS 누락 → Failed to fetch 재발 방지)
+            self._spawn_job(job_id, f"dispatch-job-{job_id}")
+            return {"ok": True, "job_id": job_id, "status": "QUEUED", "started": True,
                     "shipment_count": created.get("shipment_count"), "order_count": created.get("order_count")}
         result = await self.run_job(job_id)
         return {"ok": True, "job_id": job_id, **result}
+
+    def _spawn_job(self, job_id: int, name: str) -> asyncio.Task:
+        task = asyncio.create_task(self.run_job(job_id), name=name)
+        self._tasks.add(task)
+        task.add_done_callback(self._job_task_done)
+        return task
+
+    def _job_task_done(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error("dispatch job task failed: %s", exc, exc_info=exc)
 
     async def _mark_confirmed(self, job_id: int, operator: str) -> None:
         fn = getattr(self.repo, "dispatch_job_confirm", None)
@@ -375,10 +389,8 @@ class DispatchBatchService:
                 job_id,
             )
         if background:
-            task = asyncio.create_task(self.run_job(job_id), name=f"dispatch-retry-{job_id}")
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-            return {"ok": True, "job_id": job_id, "started": True, "reset": reset}
+            self._spawn_job(job_id, f"dispatch-retry-{job_id}")
+            return {"ok": True, "job_id": job_id, "status": "QUEUED", "started": True, "reset": reset}
         result = await self.run_job(job_id)
         return {"ok": True, "job_id": job_id, **result}
 

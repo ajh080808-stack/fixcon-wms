@@ -41,7 +41,7 @@ from .wms_api import router as wms_router
 
 log = logging.getLogger("fixcon.main")
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 
 def create_app(

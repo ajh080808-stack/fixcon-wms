@@ -2671,6 +2671,17 @@ div.fc-kpi:hover { border-color: var(--line); }
 .dispatch-table { max-height: 300px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 5px; }
 .dispatch-table table { margin: 0; }
 .dispatch-table td, .dispatch-table th { font-size: 12.5px; padding: 6px 8px; }
+/* v2.9.8: 카페24 일괄 전송 비동기 잡 진행률(1.5초 폴링) */
+.dispatch-progress { border-radius: 8px; padding: 14px 16px 13px; background: linear-gradient(135deg, #0b1220 0%, #0f1f3a 55%, #10294a 100%); border: 2px solid #3b82f6; color: #f8fafc; box-shadow: 0 8px 24px rgba(14,20,25,.22); }
+.dispatch-progress[hidden] { display: none; }
+.dispatch-progress .dp-head { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; color: #e0f2fe; }
+.dispatch-progress .dp-head b { font-family: var(--mono); font-size: 19px; font-weight: 800; }
+.dispatch-progress .dp-spin { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 3px solid rgba(248,250,252,.22); border-top-color: #38bdf8; animation: dpSpin .8s linear infinite; }
+@keyframes dpSpin { to { transform: rotate(360deg); } }
+.dispatch-progress .dp-bar { margin-top: 11px; height: 16px; border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.2); overflow: hidden; }
+.dispatch-progress .dp-bar > span { display: block; height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #22c55e); box-shadow: 0 0 12px rgba(56,189,248,.55); transition: width .35s ease; }
+.dispatch-progress .dp-note { margin-top: 9px; color: #aab6c2; font-size: 13px; line-height: 1.5; }
+.dispatch-progress .dp-note:empty { display: none; }
 @media (max-width: 760px) {
   .handoff-row { padding: 8px; }
   .handoff-select { flex: 1 1 130px; min-width: 0; }
