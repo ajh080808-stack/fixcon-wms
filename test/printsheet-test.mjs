@@ -39,22 +39,23 @@ assert.match(html, /pi-key">연락처<\/span><span class="pi-val pi-em pi-phone"
 
 // ② NO(번호 1, 2, 3) 열 삭제 — 헤더·본문 모두
 assert.ok(!/>\s*NO\s*</.test(html), 'NO 헤더가 없다');
-assert.equal((html.match(/<th\b/g) || []).length, 4, '헤더 칸: 사진·품목·옵션·수량·빈 여백');
+assert.equal((html.match(/<th\b/g) || []).length, 4, '헤더 칸: 사진·빈 여백·품목·옵션·수량');
 assert.equal((html.match(/<th\b[^>]*>사진<\/th>/g) || []).length, 1);
 assert.equal((html.match(/<th\b[^>]*>수량<\/th>/g) || []).length, 1);
 assert.ok(!/<td>\d+<\/td>/.test(html), '번호 숫자 칸이 없다');
 assert.equal((html.match(/<tbody>[\s\S]*?<\/tbody>/)[0].match(/<tr>/g) || []).length, 2, '취소·전량취소 품목 제외하고 2줄');
 
-// ③ 수량은 품목·옵션 바로 다음 칸(3번째)이고, 그 뒤는 내용 없는 빈 여백
+// ③ v2.9.3: 사진(1번째) | 빈 여백(2번째) | 품목·옵션(3번째) | 수량(4번째, 오른쪽 끝)
 const firstRow = html.match(/<tbody><tr>([\s\S]*?)<\/tr>/)[1];
 const tds = firstRow.match(/<td\b[^>]*>[\s\S]*?<\/td>/g);
 assert.equal(tds.length, 4);
 assert.match(tds[0], /^<td class="pi-photo">/);
-assert.match(tds[1], /^<td class="pi-name">/);
-assert.equal(tds[2], '<td class="pi-qty">1</td>');
-assert.equal(tds[3], '<td class="pi-spacer"></td>');
-assert.match(html, /<th class="pi-th-qty">수량<\/th><th class="pi-th-spacer"><\/th>/);
-assert.match(html, /<col class="pi-col-photo" \/><col class="pi-col-name" \/><col class="pi-col-qty" \/><col class="pi-col-rest" \/>/);
+assert.equal(tds[1], '<td class="pi-spacer"></td>');
+assert.match(tds[2], /^<td class="pi-name">/);
+assert.equal(tds[3], '<td class="pi-qty">1</td>');
+assert.ok(firstRow.indexOf('class="pi-name"') < firstRow.indexOf('class="pi-qty"'), '품목·옵션 바로 오른쪽에 수량');
+assert.match(html, /<th class="pi-th-photo">사진<\/th><th class="pi-th-spacer"><\/th><th class="pi-th-name">품목 · 옵션<\/th><th class="pi-th-qty">수량<\/th>/);
+assert.match(html, /<col class="pi-col-photo" \/><col class="pi-col-rest" \/><col class="pi-col-name" \/><col class="pi-col-qty" \/>/);
 const secondRow = html.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>([\s\S]*?)<\/tr>/g)[1];
 assert.match(secondRow, /<td class="pi-qty">2<\/td>/, '주문수량-취소수량 = 2');
 

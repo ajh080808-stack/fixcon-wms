@@ -2395,19 +2395,22 @@ div.fc-kpi:hover { border-color: var(--line); }
 .print-info .pi-val.pi-phone { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .print-info .pi-row.full { grid-column: 1 / -1; }
 .print-memo { border: 2px solid #000; padding: 2.5mm 3mm; margin: 3mm 0; font-size: 13pt; font-weight: 700; min-height: 10mm; }
-/* v2.9.2: NO 열 제거 · 수량을 품목·옵션 바로 옆으로 (사진 | 품목·옵션 | 수량 | 빈 여백)
-   빈 여백(col.pi-col-rest)은 줄 구분선을 페이지 끝까지 유지하려고 둔 내용 없는 칸. */
+/* v2.9.3: 품목·옵션과 수량을 페이지 오른쪽으로 (사진 | 빈 여백 | 품목·옵션 | 수량)
+   빈 여백(col.pi-col-rest)은 남은 폭을 차지해 줄 구분선을 페이지 끝까지 유지하고 사진과 품목을 띄우는 내용 없는 칸.
+   품목·옵션(100mm)·수량(16mm)은 오른쪽 끝에 바짝 붙고 헤더·본문 모두 text-align: right. */
 .print-items { width: 100%; border-collapse: collapse; margin-top: 2mm; table-layout: fixed; }
 .print-items col.pi-col-photo { width: 20mm; }
+.print-items col.pi-col-rest { width: auto; }
 .print-items col.pi-col-name { width: 100mm; }
 .print-items col.pi-col-qty { width: 16mm; }
 .print-items th { text-align: left; font-size: 10pt; border-bottom: 1.5px solid #000; padding: 2mm 1.5mm; }
-.print-items th.pi-th-qty { text-align: center; }
+.print-items th.pi-th-name { text-align: right; }
+.print-items th.pi-th-qty { text-align: right; }
 .print-items td { border-bottom: 1px solid #777; padding: 2.5mm 1.5mm; vertical-align: middle; font-size: 11pt; }
 .print-items .pi-thumb { width: 16mm; height: 16mm; object-fit: cover; border: 1px solid #999; display: block; }
 .print-items .pi-thumb-empty { width: 16mm; height: 16mm; border: 1px dashed #999; }
-.print-items .pi-name { word-break: keep-all; overflow-wrap: anywhere; }
-.print-items .pi-qty { font-family: "JetBrains Mono", monospace; font-size: 16pt; font-weight: 800; text-align: center; white-space: nowrap; }
+.print-items .pi-name { text-align: right; word-break: keep-all; overflow-wrap: anywhere; }
+.print-items .pi-qty { font-family: "JetBrains Mono", monospace; font-size: 16pt; font-weight: 800; text-align: right; white-space: nowrap; }
 .print-items .pi-opt { color: #333; font-size: 10pt; }
 
 @media print {

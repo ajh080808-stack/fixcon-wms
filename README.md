@@ -6,7 +6,7 @@
 - 카페24 픽스콘 본점(`jyl0403`) 단독 연동입니다.
 - 재고 기준은 개별 고유번호(시리얼) 원장이고, 금액·가격을 바꾸는 기능은 두지 않습니다.
 
-## 상태 (2026-12-23 · v2.9.2 A4 주문서 양식 수정)
+## 상태 (2026-12-23 · v2.9.3 A4 주문서 물건·수량 오른쪽 정렬)
 
 **v2 완료** — 현장 피드백에 맞춰 **주문번호당 1장(자동 합포장 제거)** · **주문서 A4 인쇄(주문번호 QR)** · **1차 피킹 → 발송 대기(수동 짝짓기·송장) → 2차 검수(송장 → 주문서 바코드)** 흐름으로 전면 개편했습니다. 상세: `docs/V2_RENEWAL_20261222.md`.
 **운영 보강(2.3.0 · 004)** — 1차 피킹 **수동 확인**(스캔 생략: `+1 수동 확인`·`수량 전부 확인`·`전체 수동 확인`) · 발송 대기 **수령인 기준 자동 짝짓기**(이름+연락처+주소, 해제한 주문은 재자동묶임 방지) · **취소 확인 배너/버튼**(전체·부분 취소 경고 → `[취소 확인]`). 상세: `docs/V2_OPS_20261222.md`.
@@ -23,6 +23,8 @@
 **피킹 모달 클릭 중복 발사 핫픽스(2.9.1)** — `renderPickModal()` 이 호출될 때마다 `#pickModalBody` 에 `click` 리스너를 다시 등록해 2번째 `[수동 확인]` 클릭부터 같은 RPC가 2번·3번 동시에 나가고 거절 에러가 뜨던 버그를 고쳤습니다. 위임 핸들러 `onPickModalBodyClick` 1회 등록(`dataset.pickBound` 가드) + `ctx.busy` 연타·중복 호출 가드(`manualPickLine`·`manualPickAll`·`submitPickItemScan`·`fc_pick_unscan`). `#pickItemScanBtn` 클릭이 이벤트 객체를 스캔값으로 넘기던 문제도 함께 수정. 캐시 버스팅 `20261223d`. 상세: `docs/V2_PICK_MODAL_V291.md`.
 
 **A4 주문서 양식 수정(2.9.2)** — ① 연락처 하이픈 포맷(`01083740109` → `010-8374-0109`, `assets/lib/phone.js` `formatPhoneKR`) ② `NO`(번호 1, 2, 3) 열 삭제 ③ `수량` 열을 `품목·옵션` 바로 옆으로(`사진 20mm | 품목·옵션 100mm | 수량 16mm 가운데 | 빈 여백`, 줄 구분선은 페이지 끝까지 유지, `table-layout: fixed`, 긴 이름 줄바꿈) ④ 수령인(업체명)·연락처 값 14pt·700 굵게 + baseline 정렬·연락처 `nowrap` ⑤ `buildPrintSheetHtml` 을 `assets/lib/printsheet.js` 로 분리(테스트·미리보기 공용). 캐시 버스팅 `20261223e`. 상세: `docs/V2_PRINT_SHEET_V292.md`.
+
+**A4 주문서 물건·수량 오른쪽 정렬(2.9.3)** — 주문서 표를 `사진 20mm | 빈 여백(남은 폭 ≈54mm) | 품목·옵션 100mm | 수량 16mm` 순서로 바꿔 품목·옵션과 수량을 페이지 오른쪽 끝에 바짝 붙이고 헤더·본문 모두 `text-align: right` 로 정렬했습니다. 긴 품목명은 100mm 안에서 줄바꿈(`word-break: keep-all; overflow-wrap: anywhere`)되고 각 줄도 오른쪽 정렬됩니다. 연락처 하이픈·NO 열 제거·수령인/연락처 14pt·QR·Code128 등 v2.9.2 항목은 그대로. 캐시 버스팅 `20261223f`. 상세: `docs/V2_PRINT_SHEET_V293.md`.
 
 **스마트 검색(2.7.1)** — [재고] 탭·재고 일괄 라벨·예비 스티커의 검색창을 4단계 분류 드롭다운 **위 전체 폭 큰 검색창**으로 올리고 **[×] 지우기 버튼**·결과 요약(`N건`)을 붙였습니다. 공용 매칭 `assets/lib/search.js`: 공백 토큰 **순서 무관** + **띄어쓰기 무관**(compact) 매칭 — SKU·품목명·상품명·옵션·모델·분류경로. 캐시 버스팅 `styles.css?v=20261223a`, `app.js?v=20261223a`. 상세: `docs/V2_SEARCH_20261223.md`.
 
@@ -58,6 +60,7 @@ cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 77개
 - `docs/V2_FOUR_TABS_V29_20261223.md` — 4탭 개편·무송장 포장 완료→발송 대기→출고 방식 선택→출고 완료·카페24 송장번호 일괄 전송 2단계 확인 모달·수동 승인 가드(웹앱 2.9.0 · fixcon-sync 0.7.0 · 마이그레이션 009)
 - `docs/V2_PICK_MODAL_V291.md` — 피킹 모달 클릭 중복 발사 핫픽스(웹앱 2.9.1 · 정적 프론트엔드만)
 - `docs/V2_PRINT_SHEET_V292.md` — A4 주문서 연락처 하이픈·NO 열 제거·수량 위치·수령인/연락처 글씨 확대(웹앱 2.9.2 · 정적 프론트엔드만)
+- `docs/V2_PRINT_SHEET_V293.md` — A4 주문서 품목·옵션·수량 오른쪽 정렬(웹앱 2.9.3 · 정적 프론트엔드만)
 - `server/migrations/002_fixcon_rpcs.sql` — security definer RPC·권한 체크(`wms_has_permission`)
 - `server/app/` — pollers(`cafe24-poller` 20s), ledger, outbox(`stock-outbox`), dispatch_batch(확인 모달 승인 가드), return_sync, cafe24_delivered, reconcile, wms_api, tracking, parsers, status_map, notify
 - `server/scripts/backup.sh`, `server/deploy/fixcon-backup.cron` (매일 03:20 `pg_dump` → `/opt/fixcon-backup/fixcon-YYYYMMDD.sql.gz`)

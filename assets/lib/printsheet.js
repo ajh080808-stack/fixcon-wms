@@ -1,9 +1,11 @@
 /* A4 주문서(인쇄) HTML 빌더 — 순수 함수 (node test/printsheet-test.mjs 로 검증)
-   v2.9.2:
+   v2.9.3:
+     품목·옵션과 수량을 페이지 오른쪽으로 정렬 — 사진 | 빈 여백(pi-spacer) | 품목·옵션 | 수량
+        품목·옵션·수량은 서로 바짝 붙은 채 페이지 오른쪽 끝에 붙고 헤더·본문 모두 text-align: right.
+        빈 여백 칸(pi-spacer)은 줄 구분선을 페이지 끝까지 유지하고 사진과 품목 사이를 띄우는 내용 없는 칸.
+   v2.9.2 (유지):
      ① 연락처(수령인 전화) 하이픈 포맷 — formatPhoneKR
      ② NO(번호 1, 2, 3) 열 제거
-     ③ 수량 열을 품목·옵션 바로 옆으로 — 사진 | 품목·옵션 | 수량 | (빈 여백)
-        빈 여백 칸은 줄 구분선을 페이지 끝까지 유지하기 위한 칸이다(내용 없음).
      ④ 수령인·연락처 값 글자 크게(굵게) — CSS .pi-val.pi-em */
 import { formatPhoneKR } from './phone.js';
 
@@ -15,11 +17,11 @@ export function buildPrintSheetHtml(order, items, h) {
     const img = itemImage(it.sku) || '';
     return '<tr>' +
       '<td class="pi-photo">' + (img ? '<img class="pi-thumb" src="' + esc(img) + '" alt="" />' : '<div class="pi-thumb-empty"></div>') + '</td>' +
+      '<td class="pi-spacer"></td>' +
       '<td class="pi-name">' + esc(itemName(it.sku) || it.product_name || it.sku) +
         (it.option_name || itemOption(it.sku) ? '<div class="pi-opt">' + esc(it.option_name || itemOption(it.sku)) + '</div>' : '') +
         '<div class="pi-opt">' + esc(it.sku || '') + (it.cafe24_variant_code ? ' · ' + esc(it.cafe24_variant_code) : '') + '</div></td>' +
-      '<td class="pi-qty">' + fmtNum(qty) + '</td>' +
-      '<td class="pi-spacer"></td></tr>';
+      '<td class="pi-qty">' + fmtNum(qty) + '</td></tr>';
   }).join('');
   return '<div class="print-sheet">' +
     '<div class="print-top">' +
@@ -39,8 +41,8 @@ export function buildPrintSheetHtml(order, items, h) {
     '</div>' +
     '<div class="print-memo">배송메모: ' + esc(order.shipping_memo || '없음') + '</div>' +
     '<table class="print-items">' +
-      '<colgroup><col class="pi-col-photo" /><col class="pi-col-name" /><col class="pi-col-qty" /><col class="pi-col-rest" /></colgroup>' +
-      '<thead><tr><th class="pi-th-photo">사진</th><th>품목 · 옵션</th><th class="pi-th-qty">수량</th><th class="pi-th-spacer"></th></tr></thead>' +
+      '<colgroup><col class="pi-col-photo" /><col class="pi-col-rest" /><col class="pi-col-name" /><col class="pi-col-qty" /></colgroup>' +
+      '<thead><tr><th class="pi-th-photo">사진</th><th class="pi-th-spacer"></th><th class="pi-th-name">품목 · 옵션</th><th class="pi-th-qty">수량</th></tr></thead>' +
       '<tbody>' + (rows || '<tr><td colspan="4">품목이 없습니다</td></tr>') + '</tbody>' +
     '</table>' +
   '</div>';
