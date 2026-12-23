@@ -13,4 +13,5 @@ import './search-test.mjs';
 import './carrier-test.mjs';
 import './phone-test.mjs';
 import './printsheet-test.mjs';
+import './siren-test.mjs';
 console.log('ALL NODE TESTS PASSED');

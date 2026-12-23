@@ -142,7 +142,69 @@ function beep(freqs, dur) {
   if (device.vibe && navigator.vibrate) navigator.vibrate(freqs[0] > 400 ? 30 : [40, 50, 40]);
 }
 function playOk() { beep([880, 1320], 0.07); }
-function playErr() { beep([300, 220], 0.13); }
+
+/* v2.9.6: 창고용 오류 싸이렌 — 880↔1450Hz 를 왕복하는 크고 긴 경고음(약 1.4초).
+   · 효과음(device.sound) 이 켜져 있으면 device.volume 설정과 무관하게 항상 큰 소리로 울린다.
+   · 톱니파 + 구형파 이중 오실레이터를 컴프레서에 물려 클리핑 없이 크게.
+   · 직전 싸이렌이 아직 울리는 중이면 겹치지 않도록 무시(스로틀)하고, 끝나면 정리한다. */
+let sirenNodes = null;
+let sirenBusyUntil = 0;
+function stopSiren() {
+  if (sirenNodes) {
+    sirenNodes.forEach((n) => { try { if (n.stop) n.stop(); } catch (e) {} try { if (n.disconnect) n.disconnect(); } catch (e) {} });
+    sirenNodes = null;
+  }
+}
+function playErr() {
+  if (!device.sound) {
+    if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]);
+    return;
+  }
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  const nowMs = Date.now();
+  if (sirenBusyUntil > nowMs) return; // 재생 중이면 겹치지 않게 무시
+  try {
+    if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+    stopSiren();
+    const t0 = ctx.currentTime + 0.02;
+    const step = 0.18;
+    const seq = [880, 1450, 880, 1450, 880, 1450, 880, 1450]; // 0.18초 × 8 = 1.44초 · 왕복 3.5회
+    const total = step * seq.length;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, t0);
+    master.gain.linearRampToValueAtTime(0.95, t0 + 0.015);
+    master.gain.setValueAtTime(0.95, t0 + total - 0.06);
+    master.gain.linearRampToValueAtTime(0.0001, t0 + total);
+    const comp = ctx.createDynamicsCompressor();
+    try {
+      comp.threshold.value = -18; comp.knee.value = 12; comp.ratio.value = 6;
+      comp.attack.value = 0.003; comp.release.value = 0.12;
+    } catch (e) {}
+    master.connect(comp); comp.connect(ctx.destination);
+    const nodes = [master, comp];
+    const mk = (type, gain, detune) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type;
+      o.detune.value = detune || 0;
+      g.gain.value = gain;
+      seq.forEach((f, i) => o.frequency.setValueAtTime(f, t0 + i * step));
+      o.connect(g); g.connect(master);
+      o.start(t0); o.stop(t0 + total + 0.02);
+      nodes.push(o); nodes.push(g);
+      return o;
+    };
+    mk('sawtooth', 0.55, 0);
+    const sq = mk('square', 0.45, 7);
+    sirenNodes = nodes;
+    sirenBusyUntil = nowMs + total * 1000 + 120;
+    sq.onended = () => {
+      if (sirenNodes === nodes) { sirenNodes = null; }
+    };
+  } catch (e) {}
+  if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]);
+}
 
 function dingDong() {
   if (!device.orderAlert) return;
@@ -309,13 +371,17 @@ async function fetchIn(table, select, col, values, opts) {
   return out;
 }
 
-/* 취소 확인 대기 주문(전체·부분 취소 감지 후 [취소 확인] 전) */
+/* v2.9.6: 입금 전(paid !== 'T') 주문은 화면의 어떤 목록·알림에도 내보내지 않는다 */
+const isPaidOrder = (o) => !!o && String(o.paid == null ? '' : o.paid).trim().toUpperCase() === 'T';
+
+/* 취소 확인 대기 주문(전체·부분 취소 감지 후 [취소 확인] 전) — 입금 전 주문은 제외 */
 async function fetchCancelPending() {
   const { data, error } = await sb.from('fc_orders').select('*')
+    .eq('paid', 'T')
     .not('cancel_kind', 'is', null).is('cancel_ack_at', null)
     .order('cancel_detected_at', { ascending: true }).limit(100);
   if (error) throw new Error(error.message);
-  return data || [];
+  return (data || []).filter(isPaidOrder);
 }
 
 function cancelItemsFor(orderId) {
@@ -700,7 +766,7 @@ async function fetchActiveHeads() {
     .eq('paid', 'T').eq('canceled', false)
     .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
-  return data || [];
+  return (data || []).filter(isPaidOrder);
 }
 async function scanNewOrders(initial) {
   let heads;
@@ -761,7 +827,7 @@ async function loadPick() {
     .in('stage', ['NEW', 'PICKING']).eq('paid', 'T').eq('canceled', false)
     .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
-  const list = orders || [];
+  const list = (orders || []).filter(isPaidOrder);
   let pending = [];
   try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
   state.cancelPending = pending;
@@ -1182,7 +1248,7 @@ async function loadPack() {
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
     .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
-  const list = orders || [];
+  const list = (orders || []).filter(isPaidOrder);
   let pending = [];
   try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
   state.cancelPending = pending;
@@ -1201,7 +1267,8 @@ async function loadPack() {
   if (shipIds.length) {
     ships = await fetchIn('fc_shipments', '*', 'shipment_id', shipIds, { filter: (q) => q.neq('status', 'VOIDED'), limit: 500 });
   }
-  const { count } = await sb.from('fc_orders').select('order_id', { count: 'exact', head: true }).in('stage', ['PACKED', 'READY_NO_TRACKING']);
+  const { count } = await sb.from('fc_orders').select('order_id', { count: 'exact', head: true })
+    .in('stage', ['PACKED', 'READY_NO_TRACKING']).eq('paid', 'T').eq('canceled', false);
   state.pack.orders = list;
   state.pack.items = items;
   state.pack.links = links;
@@ -1578,7 +1645,7 @@ async function loadReady() {
     .in('stage', ['PACKED', 'READY_NO_TRACKING']).eq('paid', 'T').eq('canceled', false)
     .order('ordered_at', { ascending: false }).limit(300);
   if (error) throw new Error(error.message);
-  const list = orders || [];
+  const list = (orders || []).filter(isPaidOrder);
   let pending = [];
   try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
   state.cancelPending = pending;
@@ -1954,9 +2021,10 @@ async function loadDone() {
     : range === '7d' ? nowMs - 7 * 24 * 3600 * 1000 : 0;
   // v2.9: 완료·발송내역은 실제 출고된 주문만 — SHIPPED / CLOSED / CANCELED (PACKED·READY_NO_TRACKING 은 발송 대기 탭)
   const { data: orders, error } = await sb.from('fc_orders').select('*')
-    .in('stage', ['SHIPPED', 'CLOSED', 'CANCELED']).order('updated_at', { ascending: false }).limit(300);
+    .in('stage', ['SHIPPED', 'CLOSED', 'CANCELED']).eq('paid', 'T')
+    .order('updated_at', { ascending: false }).limit(300);
   if (error) throw new Error(error.message);
-  let list = orders || [];
+  let list = (orders || []).filter(isPaidOrder);
   if (range !== 'all') {
     list = list.filter((o) => {
       const t = new Date(o.closed_at || o.verified_at || o.updated_at || o.ordered_at || 0).getTime();
@@ -2196,7 +2264,7 @@ async function openAddOrdersModal(shipmentId) {
   try {
     const { data } = await sb.from('fc_orders').select('*').eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
       .order('ordered_at', { ascending: false }).limit(100);
-    orders = data || [];
+    orders = (data || []).filter(isPaidOrder);
     const ids = orders.map((o) => o.order_id);
     if (ids.length) links = await fetchIn('fc_shipment_orders', '*', 'order_id', ids, { filter: (q) => q.is('removed_at', null), limit: 500 });
   } catch (err) { toast(err.message || '상품 포장 주문을 불러오지 못했습니다', 'err', 3800); return; }
@@ -2346,6 +2414,7 @@ async function fetchOrderWithItems(orderId) {
     order = data;
   }
   if (!order) throw new Error('주문서를 찾을 수 없습니다');
+  if (!isPaidOrder(order)) throw new Error('입금 전 주문서는 열 수 없습니다: ' + orderId);
   let items = [...state.pick.items, ...state.pack.items, ...state.ready.items, ...state.done.items].filter((it) => it.order_id === orderId);
   if (!items.length) {
     const { data } = await sb.from('fc_order_items').select('*').eq('order_id', orderId).order('order_item_id', { ascending: true });
@@ -5030,6 +5099,12 @@ function bindStaticEvents() {
     if (device.orderAlert) { unlockAudio(); dingDong(); }
   });
   $('#btnTestAlert').addEventListener('click', () => { unlockAudio(); dingDong(); toast(device.orderAlert ? '딩동 — 새 주문 알림 소리입니다' : '알림음이 꺼져 있습니다. 위 스위치를 켜세요', device.orderAlert ? 'ok' : ''); });
+  $('#btnTestSiren').addEventListener('click', () => {
+    unlockAudio();
+    if (!device.sound) { toast('효과음이 꺼져 있습니다. 위 [효과음] 스위치를 켜세요', '', 2600); return; }
+    sirenBusyUntil = 0; stopSiren(); playErr();
+    toast('오류 싸이렌 — 창고에서 들리는지 확인하세요', 'err', 2200);
+  });
   $('#setSound').addEventListener('change', (e) => { device.sound = e.target.checked; saveDevice(); });
   $('#setVolume').addEventListener('input', (e) => { device.volume = Number(e.target.value); saveDevice(); });
   $('#setAutoFocus').addEventListener('change', (e) => { device.autoFocus = e.target.checked; saveDevice(); });
