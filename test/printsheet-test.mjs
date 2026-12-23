@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { buildPrintSheetHtml } from '../assets/lib/printsheet.js';
 
 // app.js 도우미와 같은 모양의 스텁
@@ -81,5 +82,18 @@ assert.match(emptyHtml, /<tbody><tr><td colspan="4">품목이 없습니다<\/td>
 const xss = buildPrintSheetHtml({ ...order, receiver_name: '<img src=x onerror=1>' }, items, H);
 assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
 assert.ok(!xss.includes('<img src=x'));
+
+// ⑤ v2.9.4: CSS 기준 — 사진 20mm | 빈 여백 75mm(→ 정중앙 95mm) | 품목·옵션 79mm(왼쪽 정렬) | 수량 16mm(오른쪽 정렬) = 190mm
+const css = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
+assert.match(css, /\.print-items col\.pi-col-photo \{ width: 20mm; \}/);
+assert.match(css, /\.print-items col\.pi-col-rest \{ width: 75mm; \}/, '빈 여백 75mm → 20+75=95mm 정중앙');
+assert.match(css, /\.print-items col\.pi-col-name \{ width: 79mm; \}/);
+assert.match(css, /\.print-items col\.pi-col-qty \{ width: 16mm; \}/);
+assert.match(css, /\.print-items th\.pi-th-name \{ text-align: left; \}/, '품목·옵션 헤더 왼쪽 정렬');
+assert.match(css, /\.print-items th\.pi-th-qty \{ text-align: right; \}/, '수량 헤더 오른쪽 정렬');
+assert.match(css, /\.print-items \.pi-name \{ text-align: left; word-break: keep-all; overflow-wrap: anywhere; \}/, '품목·옵션 본문 왼쪽 정렬·줄바꿈');
+assert.match(css, /\.print-items \.pi-qty \{[^}]*text-align: right;[^}]*\}/, '수량 본문 오른쪽 정렬');
+assert.match(css, /\.print-items \.pi-name \.pi-opt \{ text-align: left; \}/, '옵션·SKU 줄 왼쪽 정렬');
+assert.equal(20 + 75 + 79 + 16, 190, '칸 폭 합 = A4 인쇄 폭 190mm');
 
 console.log('printsheet-test passed');
