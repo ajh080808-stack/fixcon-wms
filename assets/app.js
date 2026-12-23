@@ -12,6 +12,7 @@ import { TOUR_STEPS, computeTourLayout } from './lib/tour.js';
 import {
   buildCategoryIndex, cascadeOptions, deepestSelected, itemMatchesCategory
 } from './lib/categories.js';
+import { matchesStockItem } from './lib/search.js';
 import { buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
 import { cancelTabOf, cancelKindTitle, cancelKindBadge, isCancelPending, cancelBadgeCounts, isPackedCancel } from './lib/cancel.js';
 import { installGlobalScanner, classifyScan } from './lib/scanner.js';
@@ -2012,14 +2013,15 @@ function ensureStockAuditPanel() {
 }
 function stockFiltered() {
   const f = state.stock;
-  const q = (f.search || '').trim().toLowerCase();
+  const q = (f.search || '').trim();
   const catSel = deepestSelected(f);
   return state.stockView.filter((s) => {
     if (!itemMatchesCategory(s, catSel, state.catIndex)) return false;
     if (f.part && s.part_group !== f.part) return false;
     if (f.migration && s.migration_status !== f.migration) return false;
     if (f.onlyStock && !((s.physical_qty || 0) > 0 || (s.available_qty || 0) > 0)) return false;
-    if (q && !(s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '') + ' ' + (s.model || '')).toLowerCase().includes(q)) return false;
+    // 공용 스마트 검색: 공백 토큰 순서 무관 + 띄어쓰기 무관(SKU·품목명·상품명·옵션·모델·분류경로)
+    if (q && !matchesStockItem(s, q)) return false;
     return true;
   }).sort((a, b) => a.sku.localeCompare(b.sku));
 }
@@ -2065,7 +2067,12 @@ function renderStock() {
         '<td><span class="badge ' + mcls + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span>' + (s.push_locked ? ' <span class="badge warn">잠김</span>' : '') + '</td>' +
         '<td class="mono small">' + (s.last_pushed_qty == null ? '-' : fmtNum(s.last_pushed_qty)) + '</td></tr>';
     }).join('') : '<tr><td colspan="10" class="dim">조건에 맞는 품목이 없습니다.</td></tr>') + '</tbody>';
-  $('#stockCount').textContent = rows.length + '개 품목';
+  const countEl = $('#stockCount');
+  if (countEl) {
+    const searching = !!(state.stock.search || '').trim();
+    countEl.textContent = searching ? (fmtNum(rows.length) + '건') : (fmtNum(rows.length) + '개 품목');
+    countEl.classList.toggle('is-hit', searching);
+  }
   renderPager($('#stockPager'), state.stock.page, pages, (p) => { state.stock.page = p; renderStock(); });
 }
 const SERIAL_STATUS_KO = { IN_STOCK: '재고', RESERVED: '피킹됨', SHIPPED: '출고완료', RETURNED: '반품됨', DISCARDED: '폐기', VOID: '무효', PREPRINTED: '예비(미사용)' };
@@ -2476,13 +2483,13 @@ function renderConvProgress() {
 }
 function convRows() {
   const f = state.labels.convFilter;
-  const q = (state.labels.convSearch || '').trim().toLowerCase();
+  const q = (state.labels.convSearch || '').trim();
   let rows = state.stockView.filter((s) => {
     if (f === 'todo') return s.migration_status !== 'CONVERTED' && ((s.unlabeled_qty || 0) > 0 || ['UNLABELED', 'AUDITED', 'LABELING'].includes(s.migration_status));
     if (f === 'unlabeled') return (s.unlabeled_qty || 0) > 0;
     return true;
   });
-  if (q) rows = rows.filter((s) => (s.sku + ' ' + (s.display_name || '') + ' ' + (s.product_name || '') + ' ' + (s.option_name || '')).toLowerCase().includes(q));
+  if (q) rows = rows.filter((s) => matchesStockItem(s, q));
   return rows;
 }
 function renderConvTable() {
@@ -2626,6 +2633,7 @@ function bulkQtyFor(sku) {
 function syncBulkFilterInputs() {
   renderCategoryCascade('bulk', state.bulk);
   const s = $('#bulkSearch'); if (s && document.activeElement !== s) s.value = state.bulk.search || '';
+  const cb = $('#bulkSearchClear'); if (cb) cb.hidden = !(s && s.value);
   const c = $('#bulkOnlyUnlabeled'); if (c) c.checked = !!state.bulk.onlyUnlabeled;
 }
 function updateBulkSummary() {
@@ -2668,7 +2676,7 @@ function renderBulkLabels(opts) {
   pruneBulkSelection(rows);
   const totalUnlabeled = rows.reduce((a, s) => a + (s.unlabeled_qty || 0), 0);
   const countEl = $('#bulkListCount');
-  if (countEl) countEl.textContent = rows.length + '품목 · 미부착 ' + fmtNum(totalUnlabeled) + '개';
+  if (countEl) countEl.textContent = fmtNum(rows.length) + '품목 · 미부착 ' + fmtNum(totalUnlabeled) + '개';
   const pages = Math.max(1, Math.ceil(rows.length / BULK_PAGE_SIZE));
   state.bulk.page = Math.min(Math.max(1, state.bulk.page), pages);
   const pageRows = rows.slice((state.bulk.page - 1) * BULK_PAGE_SIZE, state.bulk.page * BULK_PAGE_SIZE);
@@ -3057,6 +3065,7 @@ function savePreprintQueue() {
 function syncPpFilterInputs() {
   renderCategoryCascade('pp', state.preprint);
   const s = $('#ppSearch'); if (s && document.activeElement !== s) s.value = state.preprint.search || '';
+  const cb = $('#ppSearchClear'); if (cb) cb.hidden = !(s && s.value);
   const u = $('#ppUnit'); if (u && u.options.length) u.value = ppUnit();
 }
 function updatePpSummary() {
@@ -4087,6 +4096,29 @@ function initGlobalScanner() {
 /* =====================================================================
    이벤트 연결
    ===================================================================== */
+/* 스마트 검색창 공통 바인딩 (재고 · 일괄 라벨 · 예비 스티커)
+   - 입력: [×] 버튼은 즉시 보이고, 필터는 180ms 기다렸다가 다시 그린다(debounce).
+   - [×] 클릭(또는 Esc): 기다리지 않고 바로 지우고 다시 그린다. */
+function bindSmartSearch(inputSel, clearSel, onApply) {
+  const inp = $(inputSel);
+  const btn = $(clearSel);
+  if (!inp) return null;
+  let timer = 0;
+  const syncClear = () => { if (btn) btn.hidden = !inp.value; };
+  const apply = () => { clearTimeout(timer); onApply(inp.value); };
+  inp.addEventListener('input', () => {
+    syncClear();
+    clearTimeout(timer);
+    timer = setTimeout(apply, 180);
+  });
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && inp.value) { e.preventDefault(); clearNow(); }
+  });
+  const clearNow = () => { inp.value = ''; syncClear(); apply(); inp.focus(); };
+  if (btn) btn.addEventListener('click', clearNow);
+  syncClear();
+  return { syncClear, clearNow };
+}
 function bindStaticEvents() {
   // 대량 인쇄 대기 큐: 분할 단위 선택지를 채우고 저장된 큐를 불러온다.
   const splitSel = $('#bulkSplitUnit');
@@ -4325,7 +4357,7 @@ function bindStaticEvents() {
 
   // ---- 재고 일괄 라벨 발급·인쇄 ----
   bindCategoryCascade('bulk', state.bulk, () => { state.bulk.page = 1; renderBulkLabels(); });
-  $('#bulkSearch').addEventListener('input', debounce((e) => { state.bulk.search = e.target.value; state.bulk.page = 1; renderBulkLabels(); }, 180));
+  bindSmartSearch('#bulkSearch', '#bulkSearchClear', (v) => { state.bulk.search = v; state.bulk.page = 1; renderBulkLabels(); });
   $('#bulkOnlyUnlabeled').addEventListener('change', (e) => { state.bulk.onlyUnlabeled = e.target.checked; state.bulk.page = 1; renderBulkLabels(); });
   $('#lblPreset').addEventListener('change', () => updateBulkSummary());
   $('#btnBulkSelectAll').addEventListener('click', () => {
@@ -4439,7 +4471,7 @@ function bindStaticEvents() {
     if (u) u.value = ppUnit();
   }
   $('#ppUnit').addEventListener('change', (e) => { state.preprint.unit = ppUnitInfo(e.target.value).id; state.preprint.page = 1; renderPreprintTable(); });
-  $('#ppSearch').addEventListener('input', debounce((e) => { state.preprint.search = e.target.value; state.preprint.page = 1; renderPreprintTable(); }, 180));
+  bindSmartSearch('#ppSearch', '#ppSearchClear', (v) => { state.preprint.search = v; state.preprint.page = 1; renderPreprintTable(); });
   $('#btnPpSelectAll').addEventListener('click', () => {
     const rows = ppFilteredRows();
     rows.forEach((r) => state.preprint.selected.add(r.sku));
@@ -4487,7 +4519,7 @@ function bindStaticEvents() {
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockMigration').addEventListener('change', (e) => { state.stock.migration = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockOnlyStock').addEventListener('change', (e) => { state.stock.onlyStock = e.target.checked; state.stock.page = 1; renderStock(); });
-  $('#stockSearch').addEventListener('input', debounce((e) => { state.stock.search = e.target.value; state.stock.page = 1; renderStock(); }, 180));
+  bindSmartSearch('#stockSearch', '#stockSearchClear', (v) => { state.stock.search = v; state.stock.page = 1; renderStock(); });
   $('#btnStockExcel').addEventListener('click', downloadStockExcel);
   $('#btnStockLabelPick').addEventListener('click', async () => {
     const b = stockFilterToBulk(state.stock);
@@ -4513,6 +4545,7 @@ function bindStaticEvents() {
     state.stock = { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false };
     renderCategoryCascade('stock', state.stock);
     $('#stockPart').value = ''; $('#stockMigration').value = ''; $('#stockOnlyStock').checked = false; $('#stockSearch').value = '';
+    const sc = $('#stockSearchClear'); if (sc) sc.hidden = true;
     renderStock();
   });
   $('#stockTable').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-stock-sku]'); if (tr) openStockDetail(tr.dataset.stockSku); });

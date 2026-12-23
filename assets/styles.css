@@ -500,18 +500,82 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .st-card.warn b { color: var(--warn); }
 .st-card.ok b { color: var(--ok); }
 
-/* 재고 필터 줄 (기종 / 색상 / 용량 / 재고 있음만) */
+/* 재고 필터 줄 — 맨 위 큰 검색창(전체 폭) + 아래 분류·부품군·전환 상태·버튼 줄 */
 .stock-filterbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   background: #fff;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   padding: 9px 12px;
   margin-bottom: 10px;
+}
+.stock-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
+
+/* 스마트 검색창 (재고 · 일괄 라벨 · 예비 스티커 공용) — 분류 드롭다운 위 큰 검색창 */
+.smart-search-row { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; width: 100%; min-width: 0; }
+.smart-search-row > .smart-search { flex: 1 1 260px; min-width: 0; }
+.smart-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 46px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+  padding: 0 8px 0 12px;
+  transition: border-color .12s ease, box-shadow .12s ease;
+}
+.smart-search:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(26, 78, 216, 0.12); }
+.smart-search-ico { width: 18px; height: 18px; color: var(--muted); flex: 0 0 auto; }
+.smart-search-input.input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.smart-search-input.input:focus { border-color: transparent; box-shadow: none; }
+.smart-search-input.input::placeholder { font-size: 13.5px; font-weight: 500; color: var(--muted); }
+.smart-search-input::-webkit-search-cancel-button,
+.smart-search-input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.smart-search-clear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #e9edf1;
+  color: var(--ink-2);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+.smart-search-clear:hover { background: #dbe1e7; color: var(--ink); }
+.smart-search-count { flex: 0 0 auto; font-size: 12.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; }
+.smart-search-count.is-hit { color: var(--blue-ink); font-weight: 700; }
+@media (max-width: 520px) {
+  .smart-search-row > .smart-search { flex: 1 1 100%; }
+  .smart-search-count { flex: 1 1 100%; text-align: right; padding-right: 2px; }
+  .smart-search { height: 48px; padding: 0 6px 0 10px; }
+  .smart-search-input.input { font-size: 16px; }
+  /* 분류 4단계가 2개씩(calc(50% - 4px)) 나란히 들어가도록 간격을 8px 로 맞춘다 */
+  .stock-filters { gap: 8px; }
 }
 .sf-fields { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
 .sf-field { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }

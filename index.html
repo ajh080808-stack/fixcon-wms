@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261222g" />
+<link rel="stylesheet" href="assets/styles.css?v=20261223a" />
 </head>
 <body class="auth-locked">
 
@@ -212,24 +212,32 @@
   <section class="view" id="view-stock" hidden aria-label="재고">
     <div class="stat-strip" id="stockStats"></div>
     <div class="stock-filterbar" aria-label="재고 필터">
-      <select id="stockCat1" class="select sf-select cat-select" aria-label="대분류"></select>
-      <select id="stockCat2" class="select sf-select cat-select" aria-label="중분류"></select>
-      <select id="stockCat3" class="select sf-select cat-select" aria-label="소분류"></select>
-      <select id="stockCat4" class="select sf-select cat-select" aria-label="세분류"></select>
-      <select id="stockPart" class="select sf-select" aria-label="부품군"></select>
-      <select id="stockMigration" class="select sf-select" aria-label="전환 상태">
-        <option value="">전환 상태 전체</option>
-        <option value="UNLABELED">미착수(UNLABELED)</option>
-        <option value="AUDITED">실사완료(AUDITED)</option>
-        <option value="LABELING">부착중(LABELING)</option>
-        <option value="CONVERTED">전환완료(CONVERTED)</option>
-      </select>
-      <label class="sf-check"><input type="checkbox" id="stockOnlyStock" /> 재고 있음만</label>
-      <input id="stockSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="재고 검색" />
-      <button class="btn ghost small" id="btnStockReset" type="button">초기화</button>
-      <span class="sf-count" id="stockCount" aria-live="polite"></span>
-      <button class="btn small" id="btnStockLabelPick" type="button" title="지금 선택한 대/중/소/세분류와 검색어를 그대로 [입고·라벨] → [라벨 인쇄 · 초기 전환]의 재고 일괄 라벨 발급 화면으로 넘겨 줍니다">현재 분류 라벨 뽑기</button>
-      <button class="btn small primary" id="btnStockExcel" type="button" title="지금 적용된 필터(분류·부품군·전환 상태·검색어)에 맞는 재고를 픽스콘_재고_YYYY-MM-DD.xlsx 로 내려받습니다. 필터가 없으면 전체 재고">재고 엑셀 받기</button>
+      <div class="smart-search-row">
+        <div class="smart-search">
+          <svg class="smart-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.6-3.6" /></svg>
+          <input id="stockSearch" class="input smart-search-input" type="search" placeholder="SKU · 품목명 · 옵션 · 분류 검색 — 여러 단어로 찾기 (예: 아이폰15 액정)" aria-label="재고 검색" autocomplete="off" />
+          <button class="smart-search-clear" id="stockSearchClear" type="button" aria-label="검색어 지우기" title="검색어 지우기" hidden>&times;</button>
+        </div>
+        <span class="smart-search-count" id="stockCount" aria-live="polite"></span>
+      </div>
+      <div class="stock-filters">
+        <select id="stockCat1" class="select sf-select cat-select" aria-label="대분류"></select>
+        <select id="stockCat2" class="select sf-select cat-select" aria-label="중분류"></select>
+        <select id="stockCat3" class="select sf-select cat-select" aria-label="소분류"></select>
+        <select id="stockCat4" class="select sf-select cat-select" aria-label="세분류"></select>
+        <select id="stockPart" class="select sf-select" aria-label="부품군"></select>
+        <select id="stockMigration" class="select sf-select" aria-label="전환 상태">
+          <option value="">전환 상태 전체</option>
+          <option value="UNLABELED">미착수(UNLABELED)</option>
+          <option value="AUDITED">실사완료(AUDITED)</option>
+          <option value="LABELING">부착중(LABELING)</option>
+          <option value="CONVERTED">전환완료(CONVERTED)</option>
+        </select>
+        <label class="sf-check"><input type="checkbox" id="stockOnlyStock" /> 재고 있음만</label>
+        <button class="btn ghost small" id="btnStockReset" type="button">초기화</button>
+        <button class="btn small" id="btnStockLabelPick" type="button" title="지금 선택한 대/중/소/세분류와 검색어를 그대로 [입고·라벨] → [라벨 인쇄 · 초기 전환]의 재고 일괄 라벨 발급 화면으로 넘겨 줍니다">현재 분류 라벨 뽑기</button>
+        <button class="btn small primary" id="btnStockExcel" type="button" title="지금 적용된 필터(분류·부품군·전환 상태·검색어)에 맞는 재고를 픽스콘_재고_YYYY-MM-DD.xlsx 로 내려받습니다. 필터가 없으면 전체 재고">재고 엑셀 받기</button>
+      </div>
     </div>
     <div class="table-wrap"><table class="table" id="stockTable"></table></div>
     <div id="stockPager" class="pager"></div>
@@ -294,13 +302,19 @@
           <label class="pp-unit">상단 헤더 <span class="badge blue">SKU + 품목명 + 옵션 (자동)</span></label>
           <span class="dim small">규격: 아이라벨 880 (12×12mm, A4 1장 280칸)</span>
         </div>
+        <div class="smart-search-row" style="margin-bottom:8px">
+          <div class="smart-search">
+            <svg class="smart-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.6-3.6" /></svg>
+            <input id="ppSearch" class="input smart-search-input" type="search" placeholder="SKU · 품목명 · 옵션 · 분류 검색 — 여러 단어로 찾기" aria-label="예비 스티커 검색" autocomplete="off" />
+            <button class="smart-search-clear" id="ppSearchClear" type="button" aria-label="검색어 지우기" title="검색어 지우기" hidden>&times;</button>
+          </div>
+          <span class="smart-search-count" id="ppListCount"></span>
+        </div>
         <div class="toolbar-left bulk-searchbar" id="ppSearchBar" style="margin-bottom:8px">
           <select id="ppCat1" class="select cat-select" aria-label="예비 스티커 대분류"></select>
           <select id="ppCat2" class="select cat-select" aria-label="예비 스티커 중분류"></select>
           <select id="ppCat3" class="select cat-select" aria-label="예비 스티커 소분류"></select>
           <select id="ppCat4" class="select cat-select" aria-label="예비 스티커 세분류"></select>
-          <input id="ppSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="예비 스티커 검색" />
-          <span class="dim small" id="ppListCount"></span>
         </div>
         <div class="bulkbar" id="ppBar">
           <button class="btn small" id="btnPpSelectAll" type="button" title="지금 필터에 보이는 목록 전체(전체 품목)를 선택합니다">전체 선택</button>
@@ -332,14 +346,20 @@
         <div class="panel-head">
           <div class="panel-head-title"><h2 class="panel-title">재고 일괄 라벨 발급·인쇄 <span class="badge gray">미부착 → 창고 재고 이동</span></h2><span class="dim small" id="bulkLabelInfo">미부착 재고에서만 고유번호를 발급하고 아이라벨 도면을 바로 엽니다</span></div>
         </div>
+        <div class="smart-search-row" style="margin-bottom:8px">
+          <div class="smart-search">
+            <svg class="smart-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.6-3.6" /></svg>
+            <input id="bulkSearch" class="input smart-search-input" type="search" placeholder="SKU · 품목명 · 옵션 · 분류 검색 — 여러 단어로 찾기" aria-label="일괄 라벨 검색" autocomplete="off" />
+            <button class="smart-search-clear" id="bulkSearchClear" type="button" aria-label="검색어 지우기" title="검색어 지우기" hidden>&times;</button>
+          </div>
+          <span class="smart-search-count" id="bulkListCount"></span>
+        </div>
         <div class="toolbar-left bulk-searchbar" id="bulkSearchBar" style="margin-bottom:8px">
           <select id="bulkCat1" class="select cat-select" aria-label="일괄 대분류"></select>
           <select id="bulkCat2" class="select cat-select" aria-label="일괄 중분류"></select>
           <select id="bulkCat3" class="select cat-select" aria-label="일괄 소분류"></select>
           <select id="bulkCat4" class="select cat-select" aria-label="일괄 세분류"></select>
-          <input id="bulkSearch" class="input" type="search" placeholder="SKU · 품목명 · 옵션 검색" aria-label="일괄 라벨 검색" />
           <label class="sf-check"><input type="checkbox" id="bulkOnlyUnlabeled" checked /> 미부착 수량 있는 품목만</label>
-          <span class="dim small" id="bulkListCount"></span>
         </div>
         <div class="bulkbar" id="bulkLabelBar">
           <button class="btn small" id="btnBulkSelectAll" type="button" title="지금 필터에 보이는 목록 전체(미부착 수량 있는 품목)를 선택합니다">현재 목록 전체 선택</button>
@@ -560,6 +580,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261222f"></script>
+<script type="module" src="assets/app.js?v=20261223a"></script>
 </body>
 </html>

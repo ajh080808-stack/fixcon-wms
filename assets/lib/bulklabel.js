@@ -10,6 +10,7 @@
      한 품목이 분할 단위를 넘으면 여러 배치로 이어서 나눈다. 배치는 모두 RPC 한도(2,000장·500품목) 이하다. */
 
 import { deepestSelected, itemMatchesCategory } from './categories.js';
+import { matchesStockItem } from './search.js';
 
 export const BULK_WARN_OVER = 280;
 export const BULK_CONFIRM_OVER = 1000;
@@ -73,19 +74,16 @@ export function presetShortName(preset) {
   return String((preset && preset.label) || (preset && preset.id) || '아이라벨 880').replace(/\s*\(.*$/, '');
 }
 
-/* 대/중/소/세분류 + 검색 + "미부착 수량 있는 품목만" 필터. 재고 탭과 같은 규칙(categories.js). */
+/* 대/중/소/세분류 + 검색 + "미부착 수량 있는 품목만" 필터. 재고 탭과 같은 규칙(categories.js · search.js).
+   검색은 공용 스마트 검색(공백 토큰 순서 무관 + 띄어쓰기 무관) — SKU·품목명·상품명·옵션·모델·분류경로. */
 export function bulkFilterRows(stockView, filter, catIndex) {
   const f = filter || {};
-  const q = String(f.search || '').trim().toLowerCase();
+  const q = String(f.search || '').trim();
   const catSel = deepestSelected(f);
   return (stockView || []).filter((s) => {
     if (!itemMatchesCategory(s, catSel, catIndex)) return false;
     if (f.onlyUnlabeled && !((s.unlabeled_qty || 0) > 0)) return false;
-    if (q) {
-      const hay = [s.sku, s.display_name, s.product_name, s.option_name, s.model]
-        .map((v) => String(v == null ? '' : v)).join(' ').toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (q && !matchesStockItem(s, q)) return false;
     return true;
   }).sort((a, b) => String(a.sku).localeCompare(String(b.sku)));
 }
