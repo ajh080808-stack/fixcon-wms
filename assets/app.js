@@ -899,7 +899,7 @@ async function openPick(orderId, alert) {
     bodyHtml: '<div id="pickModalBody"></div>',
     onClose: () => { state.pick.ctx = null; }
   });
-  state.pick.ctx = { orderId, res, serials: serials || [], alert: alert || null, ctl };
+  state.pick.ctx = { orderId, res, serials: serials || [], alert: alert || null, ctl, busy: false };
   renderPickModal();
   if (state.view === 'pick') loadPick().catch(() => {});
 }
@@ -917,16 +917,58 @@ function reloadPickCtx() {
   });
 }
 
+/* 피킹 모달 본문(#pickModalBody) 클릭 위임 핸들러.
+   v2.9.1 핫픽스: 예전에는 renderPickModal() 이 호출될 때마다 body.addEventListener('click', ...) 를 새로 등록해서
+   수동 확인 1회 후 리스너가 2개 → 3개 → 4개로 쌓이고, 같은 버튼 클릭 한 번에 RPC가 여러 번 나갔다.
+   이제 이 핸들러는 모달이 만들어진 body 에 딱 한 번만 등록되고(ctx.ctl.modal 은 모달당 1개), ctx.busy 로 연타·중복 호출도 막는다. */
+async function onPickModalBodyClick(e) {
+  const ctx = state.pick.ctx;
+  if (!ctx || !ctx.ctl) return;
+  if (!ctx.ctl.modal.contains(e.currentTarget)) return;
+  const un = e.target.closest('[data-pick-unscan-serial]');
+  const ui = e.target.closest('[data-pick-undo-item]');
+  const pm = e.target.closest('[data-pick-manual]');
+  const ma = e.target.closest('#pickManualAllBtn');
+  const cl = e.target.closest('[data-pick-close]');
+  const pr = e.target.closest('#pickPrintBtn');
+  if (cl) { ctx.ctl.close(); return; }
+  if (pr) { printOrderSheet(ctx.orderId); return; }
+  if (pm) { await manualPickLine(pm.dataset.oi, pm.dataset.pickManual); return; }
+  if (ma) { await manualPickAll(); return; }
+  if (!un && !ui) return;
+  if (ctx.busy) return;
+  ctx.busy = true;
+  try {
+    if (un) {
+      try {
+        await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: un.dataset.oi, p_serial_no: un.dataset.pickUnscanSerial });
+        playOk(); ctx.alert = { kind: 'info', text: '스캔을 취소했습니다: ' + un.dataset.pickUnscanSerial };
+        await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
+      } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
+    } else if (ui) {
+      try {
+        await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: ui.dataset.pickUndoItem, p_serial_no: null });
+        playOk(); ctx.alert = { kind: 'info', text: '수량을 1 되돌렸습니다' };
+        await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
+      } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
+    }
+  } finally { ctx.busy = false; }
+}
+
 function renderPickModal() {
   const ctx = state.pick.ctx;
   if (!ctx || !ctx.ctl) return;
   const body = $('#pickModalBody', ctx.ctl.modal);
   if (!body) return;
+  // 위임 클릭 리스너는 이 body 에 1회만 등록한다(가드). renderPickModal 이 여러 번 불려도 누적되지 않는다.
+  if (body.dataset.pickBound !== '1') {
+    body.dataset.pickBound = '1';
+    body.addEventListener('click', onPickModalBodyClick);
+  }
   const res = ctx.res || {};
   if (res.ok === false) {
     body.innerHTML = '<div class="pick-alert err">' + esc(res.message || '주문서를 열 수 없습니다') + '</div>' +
       '<div style="display:flex;gap:6px"><button class="btn" type="button" data-pick-close>닫기</button></div>';
-    const b = $('[data-pick-close]', body); if (b) b.addEventListener('click', () => ctx.ctl.close());
     return;
   }
   const items = res.items || [];
@@ -997,35 +1039,10 @@ function renderPickModal() {
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitPickItemScan(); }
     });
     const btn = $('#pickItemScanBtn', body);
-    if (btn) btn.addEventListener('click', submitPickItemScan);
+    // 클릭 이벤트 객체가 submitPickItemScan(rawOverride) 로 넘어가 "[object PointerEvent]" 를 스캔값으로 쓰던 문제도 함께 수정
+    if (btn) btn.addEventListener('click', () => submitPickItemScan());
   }
-  const closeBtn = $('[data-pick-close]', body);
-  if (closeBtn) closeBtn.addEventListener('click', () => ctx.ctl.close());
-  const printBtn = $('#pickPrintBtn', body);
-  if (printBtn) printBtn.addEventListener('click', () => printOrderSheet(ctx.orderId));
-  body.addEventListener('click', async (e) => {
-    const un = e.target.closest('[data-pick-unscan-serial]');
-    const ui = e.target.closest('[data-pick-undo-item]');
-    const pm = e.target.closest('[data-pick-manual]');
-    const ma = e.target.closest('#pickManualAllBtn');
-    if (un) {
-      try {
-        await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: un.dataset.oi, p_serial_no: un.dataset.pickUnscanSerial });
-        playOk(); ctx.alert = { kind: 'info', text: '스캔을 취소했습니다: ' + un.dataset.pickUnscanSerial };
-        await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
-      } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
-    } else if (ui) {
-      try {
-        await rpc('fc_pick_unscan', { p_order_id: ctx.orderId, p_order_item_id: ui.dataset.pickUndoItem, p_serial_no: null });
-        playOk(); ctx.alert = { kind: 'info', text: '수량을 1 되돌렸습니다' };
-        await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
-      } catch (err) { playErr(); ctx.alert = { kind: 'err', text: err.message }; renderPickModal(); }
-    } else if (pm) {
-      await manualPickLine(pm.dataset.oi, pm.dataset.pickManual);
-    } else if (ma) {
-      await manualPickAll();
-    }
-  });
+  // 닫기·주문서 인쇄·수동 확인·스캔 취소·되돌리기는 body 에 1회 등록된 위임 핸들러(onPickModalBodyClick)가 처리한다.
 }
 
 /* 1차 피킹 완료: 모달만 닫고 [신규·피킹] 탭에 그대로 머무른다(탭 자동 전환 없음).
@@ -1042,15 +1059,18 @@ function finishPickModal() {
 
 async function manualPickLine(orderItemId, mode) {
   const ctx = state.pick.ctx;
-  if (!ctx) return;
+  if (!ctx || ctx.busy) return;
   const it = ((ctx.res || {}).items || []).find((x) => x.order_item_id === orderItemId);
   if (!it) return;
   const delta = mode === 'all' ? Math.max(1, Math.max(0, it.needed || 0) - Math.max(0, it.picked_qty || 0))
     : (mode === '-1' ? -1 : 1);
+  ctx.busy = true; // 연타·중복 호출 가드: 이 호출이 끝날 때까지 같은 모달에서 다른 피킹 RPC 를 다시 보내지 않는다
+  let holdBusy = false;
   try {
     const res = await rpc('fc_manual_pick_item', { p_order_id: ctx.orderId, p_order_item_id: orderItemId, p_delta: delta });
     playOk();
     if (res.all_done) {
+      holdBusy = true; // 피킹 완료 → 모달이 닫히는 400ms 사이에 다시 눌러도 RPC 가 나가지 않게 busy 유지
       ctx.alert = { kind: 'ok', text: '전체 수량을 확인했습니다 — 피킹 완료' };
       flash('ok', '수동 확인 완료', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
       renderPickModal();
@@ -1066,12 +1086,16 @@ async function manualPickLine(orderItemId, mode) {
     flash('err', '수동 확인 거절', esc(err.message || ''));
     ctx.alert = { kind: 'err', text: err.message || '수동 확인할 수 없습니다' };
     renderPickModal();
+  } finally {
+    if (!holdBusy) ctx.busy = false;
   }
 }
 
 async function manualPickAll() {
   const ctx = state.pick.ctx;
-  if (!ctx) return;
+  if (!ctx || ctx.busy) return;
+  ctx.busy = true;
+  let holdBusy = false;
   try {
     const res = await rpc('fc_manual_pick_order', { p_order_id: ctx.orderId });
     playOk();
@@ -1080,6 +1104,7 @@ async function manualPickAll() {
       await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
       return;
     }
+    holdBusy = true; // 피킹 완료 → 모달이 닫히는 동안 재클릭 차단
     ctx.alert = { kind: 'ok', text: '모든 품목을 수동으로 확인했습니다 (' + res.lines + '줄 · ' + res.added_qty + '개) — 피킹 완료' };
     flash('ok', '전체 수동 확인 완료', esc(ctx.orderId));
     renderPickModal();
@@ -1090,12 +1115,14 @@ async function manualPickAll() {
     flash('err', '수동 확인 거절', esc(err.message || ''));
     ctx.alert = { kind: 'err', text: err.message || '전체 수동 확인을 할 수 없습니다' };
     renderPickModal();
+  } finally {
+    if (!holdBusy) ctx.busy = false;
   }
 }
 
 async function submitPickItemScan(rawOverride) {
   const ctx = state.pick.ctx;
-  if (!ctx) return;
+  if (!ctx || ctx.busy) return;
   const input = $('#pickItemInput', ctx.ctl && ctx.ctl.modal);
   const raw = rawOverride != null ? String(rawOverride).trim() : (input ? input.value.trim() : '');
   if (!raw) return;
@@ -1108,11 +1135,14 @@ async function submitPickItemScan(rawOverride) {
     renderPickModal(); return;
   }
   const code = dec.valid ? dec.serial : raw;
+  ctx.busy = true;
+  let holdBusy = false;
   try {
     const res = await rpc('fc_pick_scan', { p_order_id: ctx.orderId, p_code: code });
     playOk();
     flash('ok', res.all_done ? '피킹 완료' : '통과', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
     if (res.all_done) {
+      holdBusy = true; // 피킹 완료 → 모달이 닫히는 동안 재스캔 차단
       ctx.alert = { kind: 'ok', text: '모든 수량을 채웠습니다 — 피킹 완료' };
       renderPickModal();
       toast('피킹 완료 · ' + ctx.orderId + ' — 다음 주문서를 바로 찍으세요', 'ok', 2600);
@@ -1127,6 +1157,8 @@ async function submitPickItemScan(rawOverride) {
     flash('err', '거절', esc(err.message || '스캔 실패'));
     ctx.alert = { kind: 'err', text: err.message || '스캔할 수 없습니다' };
     renderPickModal();
+  } finally {
+    if (!holdBusy) ctx.busy = false;
   }
 }
 

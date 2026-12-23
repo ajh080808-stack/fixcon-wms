@@ -586,6 +586,7 @@ export function createLabelPrinter(deps) {
   let paper = null;
   let measure = null;
   let printStyle = null;
+  let resizeHandler = null;
   let state = { ...DEFAULT_SET };
   let offsets = {};
   let rows = [];
@@ -887,7 +888,11 @@ export function createLabelPrinter(deps) {
     root.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(); }
     });
-    window.addEventListener('resize', () => { if (root) fitPaper(); });
+    // 창 resize 리스너는 인쇄기가 열릴 때마다 wire() 가 다시 불리므로 1회만 등록한다(중복 등록 방지)
+    if (!resizeHandler) {
+      resizeHandler = () => { if (root) fitPaper(); };
+      window.addEventListener('resize', resizeHandler);
+    }
   }
 
   function syncControls() {
