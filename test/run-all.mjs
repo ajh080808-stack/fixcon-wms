@@ -14,4 +14,5 @@ import './carrier-test.mjs';
 import './phone-test.mjs';
 import './printsheet-test.mjs';
 import './siren-test.mjs';
+import './verify-panel-test.mjs';
 console.log('ALL NODE TESTS PASSED');

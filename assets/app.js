@@ -143,7 +143,7 @@ function beep(freqs, dur) {
 }
 function playOk() { beep([880, 1320], 0.07); }
 
-/* v2.9.6: 창고용 오류 싸이렌 — 880↔1450Hz 를 왕복하는 크고 긴 경고음(약 1.4초).
+/* v2.9.7: 창고용 오류 싸이렌 — 880↔1450Hz 를 왕복하는 큰 경고음(약 0.72초, v2.9.6 1.44초의 절반).
    · 효과음(device.sound) 이 켜져 있으면 device.volume 설정과 무관하게 항상 큰 소리로 울린다.
    · 톱니파 + 구형파 이중 오실레이터를 컴프레서에 물려 클리핑 없이 크게.
    · 직전 싸이렌이 아직 울리는 중이면 겹치지 않도록 무시(스로틀)하고, 끝나면 정리한다. */
@@ -169,7 +169,7 @@ function playErr() {
     stopSiren();
     const t0 = ctx.currentTime + 0.02;
     const step = 0.18;
-    const seq = [880, 1450, 880, 1450, 880, 1450, 880, 1450]; // 0.18초 × 8 = 1.44초 · 왕복 3.5회
+    const seq = [880, 1450, 880, 1450]; // v2.9.7: 0.18초 × 4 = 0.72초 · 왕복 1.5회 (기존 8구간의 절반)
     const total = step * seq.length;
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.0001, t0);
@@ -1561,29 +1561,79 @@ async function startVerify(trackingRaw) {
 function renderVerifyPanel() {
   const panel = $('#verifyPanel');
   const v = state.pack.verify;
-  if (!v) { panel.hidden = true; panel.innerHTML = ''; const h = $('#verifyScanHint'); if (h) h.textContent = '상품 포장 주문서를 체크박스로 골라 [짝짓기]·[송장 입력]을 한 뒤, 상단에 송장번호를 찍고 이어서 각 주문서의 주문서 바코드를 차례대로 찍으면 2차 검수 완료 → [발송 대기]로 이동합니다. 송장 없이 나가면 [무송장 포장 완료]를 누르세요.'; return; }
+  if (!v) {
+    panel.hidden = true; panel.innerHTML = ''; panel.className = 'verify-panel';
+    const h = $('#verifyScanHint');
+    if (h) h.textContent = '상품 포장 주문서를 체크박스로 골라 [짝짓기]·[송장 입력]을 한 뒤, 상단에 송장번호를 찍고 이어서 각 주문서의 주문서 바코드를 차례대로 찍으면 2차 검수 완료 → [발송 대기]로 이동합니다. 송장 없이 나가면 [무송장 포장 완료]를 누르세요.';
+    return;
+  }
   const d = v.data || {};
   const orders = d.orders || [];
+  const total = Math.max(0, Number(d.total != null ? d.total : orders.length) || 0);
+  const verified = Math.max(0, Number(d.verified != null ? d.verified : orders.filter((o) => o.verified_at).length) || 0);
+  const all = !!d.all_verified || (total > 0 && verified >= total);
+  const remain = Math.max(0, total - verified);
+  const pct = total > 0 ? Math.min(100, Math.round((verified / total) * 100)) : 0;
+  const lastAt = orders.map((o) => o.verified_at).filter(Boolean).sort().pop() || '';
+  const err = v.lastError || null;
+  const trackNo = d.shipment ? d.shipment.tracking_no : v.tracking;
+  const shipId = d.shipment ? d.shipment.shipment_id : '';
+
   panel.hidden = false;
-  const all = d.all_verified;
+  panel.className = 'verify-panel ' + (all ? 'is-complete' : 'is-progress');
+
+  /* v2.9.7: 상태별로 확 튀는 상단 요약 — 완료는 초록 테마 + 큰 ✅ 검수 완료!, 진행 중은 큰 카운터 + 굵은 진행 바 */
+  let summary;
+  if (all) {
+    summary =
+      '<div class="vp-big vp-big-ok">✅ 검수 완료! <span class="vp-count">(' + esc(verified) + '/' + esc(total) + ')</span></div>' +
+      '<div class="vp-move">[발송 대기] 탭으로 이동됨</div>' +
+      (lastAt ? '<div class="vp-stamp">검수 완료 시각 · ' + esc(kstDateTime(lastAt)) + '</div>' : '');
+  } else {
+    summary =
+      '<div class="vp-big vp-big-wait">' + esc(verified) + ' / ' + esc(total) + ' 완료 · 남은 ' + esc(remain) + '장</div>' +
+      '<div class="vp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="' + esc(total) + '" aria-valuenow="' + esc(verified) + '"><div class="vp-progress-fill" style="width:' + pct + '%"></div></div>' +
+      '<div class="vp-next">' + (verified === 0
+        ? '아직 확인된 주문서가 없습니다 — 첫 주문서 바코드를 찍으세요'
+        : '남은 ' + esc(remain) + '장 — 아래 노란 테두리 주문서를 찍으세요') + '</div>';
+  }
+
+  const cards = orders.map((o) => {
+    const done = !!o.verified_at;
+    return '<div class="vp-order ' + (done ? 'verified' : 'pending') + '">' +
+      '<div class="vp-card-top">' +
+        '<div class="vp-oid">' + esc(o.order_id) + '</div>' +
+        '<div class="vp-badge ' + (done ? 'ok' : 'wait') + '">' + (done ? '✅ 확인됨' : '대기 · 이 주문서를 찍으세요') + '</div>' +
+      '</div>' +
+      '<div class="vp-recv"><b>' + esc(o.receiver_name || '') + '</b>' +
+        (o.receiver_phone ? ' · ' + esc(o.receiver_phone) : '') +
+        (o.total_qty ? ' · ' + Math.max(0, o.total_qty) + '개' : '') + '</div>' +
+      (o.receiver_address ? '<div class="vp-addr" title="' + esc(o.receiver_address) + '">' + esc(o.receiver_address) + '</div>' : '') +
+      '<div class="vp-status">' + (done
+        ? '검수 완료 ' + esc(kstDateTime(o.verified_at))
+        : '주문서 바코드를 스캔하면 확인됩니다') + '</div>' +
+    '</div>';
+  }).join('');
+  const colsCls = orders.length <= 1 ? ' cols-1' : (orders.length === 2 ? ' cols-2' : ' cols-many');
+
   panel.innerHTML =
     '<div class="vp-head">' +
-      '<div><div class="vp-title">2차 최종 검수' + (all ? ' · 완료' : ' 진행 중') + '</div>' +
-        '<div class="vp-track">' + esc(d.shipment ? d.shipment.tracking_no : v.tracking) + '</div>' +
-        '<div class="vp-sub">묶음 #' + esc(d.shipment ? d.shipment.shipment_id : '') + ' · 주문서 ' + esc(d.verified) + ' / ' + esc(d.total) + ' 검수 · ' +
-          (all ? '검수 완료 — [발송 대기] 탭으로 이동했습니다.' : '아래 주문서 바코드(주문번호)를 차례대로 스캔하세요.') + '</div></div>' +
-      '<button class="btn small ghost" type="button" id="verifyCloseBtn">검수 닫기</button>' +
+      '<div class="vp-id">' +
+        '<div class="vp-title">2차 최종 검수' + (all ? ' · 완료' : ' 진행 중') + '</div>' +
+        '<div class="vp-track"><span class="vp-track-k">송장</span><span class="vp-track-v">' + esc(trackNo) + '</span></div>' +
+        '<div class="vp-sub">묶음 #' + esc(shipId) + ' · 주문서 ' + esc(verified) + ' / ' + esc(total) + ' 검수</div>' +
+      '</div>' +
+      '<div class="vp-summary">' + summary + '</div>' +
+      '<button class="vp-close" type="button" id="verifyCloseBtn" title="검수 패널 닫기">닫기 ✕</button>' +
     '</div>' +
-    '<div class="vp-orders">' + orders.map((o) =>
-      '<div class="vp-order' + (o.verified_at ? ' verified' : '') + '">' +
-        '<div class="vp-oid">' + esc(o.order_id) + '</div>' +
-        '<div class="vp-recv">' + esc(o.receiver_name || '') + ' · ' + esc(o.receiver_phone || '') + ' · ' + Math.max(0, o.total_qty || 0) + '개</div>' +
-        '<div class="vp-status">' + (o.verified_at ? '검수 완료 ' + esc(kstDateTime(o.verified_at)) : '주문서 바코드를 스캔하세요') + '</div>' +
-      '</div>').join('') + '</div>';
+    (err ? '<div class="vp-error">❌ 오스캔 — ' + esc(err.text) + '</div>' : '') +
+    '<div class="vp-orders' + colsCls + '">' + cards + '</div>';
   const b = $('#verifyCloseBtn', panel);
   if (b) b.addEventListener('click', closeVerify);
   const hint = $('#verifyScanHint');
-  if (hint) hint.textContent = all ? '검수 완료 — [발송 대기] 탭에서 카페24로 전송하거나 무송장 출고하세요.' : '주문서 바코드(주문번호, 예: 20261222-0000054)를 스캔하세요.';
+  if (hint) hint.textContent = all
+    ? '검수 완료 — [발송 대기] 탭에서 카페24로 전송하거나 무송장 출고하세요. 다음 송장을 찍으면 새 검수가 시작되고, [닫기]를 누르면 이 패널이 닫힙니다.'
+    : '주문서 바코드(주문번호, 예: 20261222-0000054)를 스캔하세요.';
 }
 
 function closeVerify() { state.pack.verify = null; renderVerifyPanel(); const i = $('#verifyScanInput'); if (i) i.focus(); }
@@ -1609,11 +1659,15 @@ async function handleVerifyScanInput(rawOverride) {
       renderVerifyPanel();
       await loadPack();
       if (res.all_verified) {
-        toast('2차 검수 완료(PACKED) — [발송 대기] 탭으로 이동했습니다', 'ok', 3600);
-        const t = v.tracking;
-        setTimeout(() => { if (state.pack.verify && state.pack.verify.tracking === t && state.pack.verify.data.all_verified) closeVerify(); }, 1200);
+        toast('2차 검수 완료(PACKED) — [발송 대기] 탭으로 이동했습니다. 다음 송장을 찍거나 [닫기]를 누를 때까지 결과가 표시됩니다', 'ok', 3600);
+        // v2.9.7: 기존 1.2초 자동 닫힘 제거 — 직원이 잘 찍혔는지 눈으로 확인할 수 있도록
+        // 완료 패널은 다음 송장을 찍거나 [닫기]를 누를 때까지 유지한다.
       }
     } catch (err) {
+      if (state.pack.verify) {
+        state.pack.verify.lastError = { text: err.message || '검수할 수 없습니다', at: Date.now() };
+        renderVerifyPanel();
+      }
       playErr(); flash('err', '검수 거절', esc(err.message || ''));
       toast(err.message || '검수할 수 없습니다', 'err', 3600);
     }
