@@ -2584,3 +2584,36 @@ div.fc-kpi:hover { border-color: var(--line); }
 @media (max-width: 760px) {
   .badge.carrier-badge { font-size: 11.5px; padding: 2px 6px; }
 }
+
+/* ---------- v2.9: 4탭(상품 포장 · 발송 대기) — 무송장 출고 방식 선택 · 카페24 일괄 전송 확인 모달 ---------- */
+.ready-group.no-tracking { border-left-color: #0f766e; }
+.ready-group.tracked { border-left-color: #6d28d9; }
+.ready-group.sel { box-shadow: 0 0 0 2px #2563eb55; }
+.ready-pick { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 800; padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); cursor: pointer; }
+.ready-pick input { width: 16px; height: 16px; }
+.handoff-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 8px; border: 1px dashed #0f766e; border-radius: 5px; background: #f0fdfa; }
+.handoff-label { font-size: 12px; font-weight: 800; color: #0f766e; }
+.handoff-select { min-width: 150px; font-weight: 700; }
+.handoff-row .btn.primary { margin-left: auto; }
+.bulkbar.dispatchbar { border-color: #6d28d9; }
+.badge.handoff-badge { font-weight: 800; }
+.badge.handoff-badge.hm-visit { background: #ccfbf1; color: #0f766e; border-color: #5eead4; }
+.badge.handoff-badge.hm-quick { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
+.badge.handoff-badge.hm-fixcon { background: #dcfce7; color: #166534; border-color: #86efac; }
+.badge.handoff-badge.hm-other { background: #e2e8f0; color: #334155; border-color: #cbd5e1; }
+.dispatch-confirm { display: flex; flex-direction: column; gap: 10px; }
+.dispatch-summary { display: flex; gap: 10px; flex-wrap: wrap; }
+.dispatch-summary > div { flex: 1 1 140px; border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; background: var(--panel-2); display: flex; flex-direction: column; gap: 3px; }
+.dispatch-summary span { font-size: 12px; color: var(--muted, #64748b); }
+.dispatch-summary b { font-size: 18px; }
+.dispatch-warn { background: #fef3c7; border: 1px solid #f59e0b; color: #7c2d12; border-radius: 5px; padding: 9px 11px; font-size: 13px; line-height: 1.5; }
+.dispatch-table { max-height: 300px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 5px; }
+.dispatch-table table { margin: 0; }
+.dispatch-table td, .dispatch-table th { font-size: 12.5px; padding: 6px 8px; }
+@media (max-width: 760px) {
+  .handoff-row { padding: 8px; }
+  .handoff-select { flex: 1 1 130px; min-width: 0; }
+  .handoff-row .btn.primary { margin-left: 0; flex: 1 1 auto; }
+  .dispatch-summary b { font-size: 15px; }
+  .dispatch-table td, .dispatch-table th { font-size: 11.5px; padding: 5px 6px; }
+}

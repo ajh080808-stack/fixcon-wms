@@ -52,7 +52,7 @@ class Cafe24Settings:
     shop_no: int = 1
     redirect_uri: str = "https://fixcon.analo.kr/cafe24/oauth/callback"
     webhook_verification_code: str = ""
-    poll_interval_sec: int = 60
+    poll_interval_sec: int = 20
     poll_lookback_min: int = 30
     cancel_lookback_min: int = 1440
     api_version: str = ""
@@ -93,6 +93,10 @@ class Settings:
     # 발송처리
     dispatch_enabled: bool = True
     dispatch_dry_run: bool = True
+    # v0.7.0(v2.9): 실제 전송(DISPATCH_DRY_RUN=false)에서는 백그라운드 재시도 워커가 자동으로 잡을 이어서
+    # 보내지 않는다. 오직 웹앱 [카페24 송장번호 일괄 전송] → 확인 모달(confirmed=true) 승인 요청만 전송한다.
+    # 자동 재개가 꼭 필요하면 이 값을 true 로 켠다(기본 false).
+    dispatch_auto_retry_enabled: bool = False
     dispatch_retry_interval_sec: int = 120
     dispatch_max_attempts: int = 5
     dispatch_shipping_status: str = "shipping"
@@ -163,7 +167,7 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         shop_no=_env_int("CAFE24_SHOP_NO", 1),
         redirect_uri=_env("CAFE24_REDIRECT_URI", "https://fixcon.analo.kr/cafe24/oauth/callback"),
         webhook_verification_code=_env("CAFE24_WEBHOOK_VERIFICATION_CODE"),
-        poll_interval_sec=_env_int("CAFE24_POLL_INTERVAL_SEC", 60),
+        poll_interval_sec=_env_int("CAFE24_POLL_INTERVAL_SEC", 20),
         poll_lookback_min=_env_int("CAFE24_POLL_LOOKBACK_MIN", 30),
         cancel_lookback_min=_env_int("CAFE24_CANCEL_LOOKBACK_MIN", 1440),
         api_version=_env("CAFE24_API_VERSION", ""),
@@ -190,6 +194,7 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         ),
         dispatch_enabled=_env_bool("DISPATCH_ENABLED", True),
         dispatch_dry_run=_env_bool("DISPATCH_DRY_RUN", True),
+        dispatch_auto_retry_enabled=_env_bool("DISPATCH_AUTO_RETRY_ENABLED", False),
         dispatch_retry_interval_sec=_env_int("DISPATCH_RETRY_INTERVAL_SEC", 120),
         dispatch_max_attempts=_env_int("DISPATCH_MAX_ATTEMPTS", 5),
         dispatch_shipping_status=_env("DISPATCH_SHIPPING_STATUS", "shipping"),

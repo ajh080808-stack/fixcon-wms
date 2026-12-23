@@ -363,6 +363,21 @@ class PgRepository:
             "fc_dispatch_job_create", shipment_ids, scope or "packed", requested_by or "", trigger_type or "MANUAL"
         )
 
+    async def dispatch_job_confirm(self, job_id: int, operator: str = "") -> None:
+        """v0.7.0: 웹앱 2단계 확인 모달 승인(confirmed=true)을 잡에 기록한다.
+
+        confirmed_at 이 비어 있는 잡은 dispatch_batch.run_job 이 실제 전송을 거부한다.
+        """
+        await self.pool.execute(
+            """
+            update public.fc_dispatch_jobs
+               set confirmed_at = coalesce(confirmed_at, now()),
+                   confirmed_by = case when $2 <> '' then $2 else confirmed_by end
+             where job_id = $1
+            """,
+            job_id, operator or "",
+        )
+
     async def get_job(self, job_id: int) -> asyncpg.Record | None:
         return await self.pool.fetchrow("select * from public.fc_dispatch_jobs where job_id = $1", job_id)
 

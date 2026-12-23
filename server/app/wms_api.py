@@ -26,6 +26,8 @@ FAIL_STATUS = {
     "no_targets": 409,
     "nothing_to_retry": 409,
     "pending_cancel": 409,
+    "confirmation_required": 400,
+    "not_confirmed": 409,
     "db_failed": 502,
 }
 
@@ -100,10 +102,20 @@ def _row_to_dict(row) -> dict:
 class DispatchBatchRequest(BaseModel):
     shipment_ids: list[int] | None = None
     scope: str = Field(default="packed", max_length=40)
+    # v0.7.0(v2.9): 웹앱 [카페24 송장번호 일괄 전송] → 확인 모달에서 [확인 후 실제 카페24 전송]을 눌렀을 때만 true
+    confirmed: bool = False
+    operator: str | None = Field(default=None, max_length=120)
 
 
 class DispatchShipmentRequest(BaseModel):
     shipment_id: int = Field(..., ge=1)
+    confirmed: bool = False
+    operator: str | None = Field(default=None, max_length=120)
+
+
+class DispatchRetryRequest(BaseModel):
+    confirmed: bool = False
+    operator: str | None = Field(default=None, max_length=120)
 
 
 class InitialLoadRequest(BaseModel):
@@ -117,6 +129,8 @@ class OrdersRefreshRequest(BaseModel):
 
 class BoxReconcileRequest(BaseModel):
     shipment_id: int = Field(..., ge=1)
+    confirmed: bool = False
+    operator: str | None = Field(default=None, max_length=120)
 
 
 def _service(request: Request, name: str):
@@ -139,6 +153,7 @@ async def wms_dispatch_batch(payload: DispatchBatchRequest, request: Request) ->
     result = await service.create_and_run(
         shipment_ids=ids, scope=payload.scope or "packed", requested_by=email or user_id,
         trigger_type="MANUAL", background=False,
+        confirmed=bool(payload.confirmed), operator=payload.operator or email or user_id,
     )
     if not result.get("ok"):
         code = str(result.get("error") or "bad_request")
@@ -162,6 +177,7 @@ async def wms_dispatch_shipment(payload: DispatchShipmentRequest, request: Reque
     result = await service.create_and_run(
         shipment_ids=[payload.shipment_id], scope="single", requested_by=email or user_id,
         trigger_type="SINGLE", background=False,
+        confirmed=bool(payload.confirmed), operator=payload.operator or email or user_id,
     )
     if not result.get("ok"):
         code = str(result.get("error") or "bad_request")
@@ -198,16 +214,21 @@ async def wms_dispatch_job(job_id: int, request: Request) -> JSONResponse:
 
 
 @router.post("/wms/dispatch/jobs/{job_id}/retry")
-async def wms_dispatch_retry(job_id: int, request: Request) -> JSONResponse:
+async def wms_dispatch_retry(job_id: int, request: Request, payload: DispatchRetryRequest | None = None) -> JSONResponse:
     if not getattr(request.app.state.settings, "dispatch_enabled", True):
         return _error("disabled", "서버에서 발송처리 기능이 꺼져 있습니다")
     auth = await require_perm(request, "can_outbound")
     if isinstance(auth, JSONResponse):
         return auth
+    user_id, email = auth
     service = _service(request, "dispatch")
     if service is None:
         return _error("disabled", "서버에 발송처리 기능이 준비되지 않았습니다")
-    result = await service.retry_job(job_id, background=False)
+    body = payload or DispatchRetryRequest()
+    result = await service.retry_job(
+        job_id, background=False, confirmed=bool(body.confirmed),
+        operator=body.operator or email or user_id,
+    )
     if not result.get("ok"):
         code = str(result.get("error") or "bad_request")
         return JSONResponse(result, status_code=FAIL_STATUS.get(code, 400))
@@ -291,6 +312,7 @@ async def wms_box_reconcile(payload: BoxReconcileRequest, request: Request) -> J
     result = await service.create_and_run(
         shipment_ids=[payload.shipment_id], scope="reconcile",
         requested_by=f"reconcile:{email or user_id}", trigger_type="SINGLE", background=False,
+        confirmed=bool(payload.confirmed), operator=payload.operator or email or user_id,
     )
     if not result.get("ok"):
         code = str(result.get("error") or "bad_request")

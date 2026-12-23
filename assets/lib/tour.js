@@ -12,9 +12,9 @@ export const TOUR_STEPS = [
   {
     id: 'tabs',
     view: 'pick',
-    targets: ['#tabs .tab[data-view="ready"]', '#tabbar .tabbtn[data-view="ready"]'],
+    targets: ['#tabs .tab[data-view="pack"]', '#tabbar .tabbtn[data-view="pack"]'],
     title: '탭을 눌러 할 일을 고릅니다',
-    text: '화면 위 탭에서 지금 할 일을 고릅니다. 지금은 [발송 대기]를 눌러 보세요. 강조된 곳을 직접 눌러도 다음 단계로 넘어갑니다.',
+    text: '화면 위 4탭은 신규·피킹 → 상품 포장 → 발송 대기 → 완료·발송내역 순서입니다. 지금은 [상품 포장]을 눌러 보세요. 강조된 곳을 직접 눌러도 다음 단계로 넘어갑니다.',
     pointer: '여기 눌러 보세요'
   },
   {
@@ -38,31 +38,31 @@ export const TOUR_STEPS = [
     view: 'pick',
     targets: ['#pickList .order-card', '#pickList'],
     title: '주문서 카드 — 썸네일·품목·인쇄',
-    text: '각 카드에는 대표 썸네일과 품목·수량이 보이고, [주문서 인쇄]로 A4 주문서를 뽑습니다. 1차 피킹을 마치면 자동으로 발송 대기로 넘어갑니다.',
+    text: '각 카드에는 대표 썸네일과 품목·수량이 보이고, [주문서 인쇄]로 A4 주문서를 뽑습니다. 1차 피킹을 마치면 [상품 포장] 탭으로 옮겨집니다.',
     pointer: '여기 눌러 보세요'
   },
   {
     id: 'ready-bulk',
-    view: 'ready',
-    targets: ['#view-ready .bulkbar', '#btnReadySelectAll'],
-    title: '발송 대기 — 짝짓기와 송장 입력',
-    text: '1차 피킹을 마친 주문서가 모입니다. 2장 이상 체크해 [선택 주문서 짝짓기]로 묶고, 단건·묶음에 [송장 입력/수정]을 합니다.',
+    view: 'pack',
+    targets: ['#view-pack .bulkbar', '#packSelectAll'],
+    title: '상품 포장 — 짝짓기와 송장 입력',
+    text: '1차 피킹을 마친 주문서가 모입니다. 2장 이상 체크해 [선택 주문서 짝짓기]로 묶고, 단건·묶음에 [송장 입력/수정]을 합니다. 송장 없이 나가면 [무송장 포장 완료] → [발송 대기]로 보냅니다.',
     pointer: '여기 눌러 보세요'
   },
   {
     id: 'ready-verify',
-    view: 'ready',
-    targets: ['#verifyScanInput', '#view-ready .scanbar'],
+    view: 'pack',
+    targets: ['#verifyScanInput', '#view-pack .scanbar'],
     title: '2차 검수 — 송장 → 주문서 바코드',
-    text: '상단에 송장번호를 찍으면 연결된 주문서가 뜨고, 각 주문서 바코드만 차례로 찍으면 최종 검수 완료(PACKED)가 됩니다.',
+    text: '상단에 송장번호를 찍으면 연결된 주문서가 뜨고, 각 주문서 바코드만 차례로 찍으면 최종 검수 완료(PACKED)가 되어 [발송 대기] 탭으로 이동합니다.',
     pointer: '여기 눌러 보세요'
   },
   {
     id: 'done-dispatch',
-    view: 'done',
-    targets: ['#btnDispatchAll'],
-    title: '검수 완료 후 카페24 발송처리',
-    text: '검수 완료(PACKED) 묶음을 카페24로 발송처리합니다. 지금은 안전 모드(DRY_RUN)라 실제 전송 없이 기록만 남깁니다.',
+    view: 'ready',
+    targets: ['#btnDispatchConfirm'],
+    title: '발송 대기 — 카페24 송장번호 일괄 전송',
+    text: '검수 완료된 송장 묶음을 [카페24 송장번호 일괄 전송] → 확인 모달의 [확인 후 실제 카페24 전송]을 눌러야만 실제로 전송합니다. 무송장 묶음은 출고 방식을 고르고 [출고 완료]를 누릅니다.',
     pointer: '여기 눌러 보세요'
   },
   {

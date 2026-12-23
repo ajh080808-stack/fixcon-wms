@@ -7,13 +7,17 @@ assert.equal(isCancelPending({ cancel_kind: 'PARTIAL', cancel_ack_at: '2026-12-2
 assert.equal(isCancelPending({ cancel_kind: null, cancel_ack_at: null }), false);
 assert.equal(isCancelPending(null), false);
 
-// 취소가 감지된 단계로 배너 탭 결정 — PACKED 는 완료·발송내역
+// v2.9 4탭: 취소가 감지된 단계로 배너 탭 결정 — PICKED → 상품 포장(pack), PACKED/READY_NO_TRACKING → 발송 대기(ready)
 assert.equal(cancelTabOf({ cancel_from_stage: 'NEW' }), 'pick');
 assert.equal(cancelTabOf({ cancel_from_stage: 'PICKING' }), 'pick');
 assert.equal(cancelTabOf({ cancel_from_stage: null }), 'pick');
-assert.equal(cancelTabOf({ cancel_from_stage: 'PICKED' }), 'ready');
-assert.equal(cancelTabOf({ cancel_from_stage: 'PACKED' }), 'done');
+assert.equal(cancelTabOf({ cancel_from_stage: 'PICKED' }), 'pack');
+assert.equal(cancelTabOf({ cancel_from_stage: 'PACKED' }), 'ready');
+assert.equal(cancelTabOf({ cancel_from_stage: 'READY_NO_TRACKING' }), 'ready');
+assert.equal(cancelTabOf({ cancel_from_stage: 'SHIPPED' }), 'done');
+assert.equal(cancelTabOf({ cancel_from_stage: 'CLOSED' }), 'done');
 assert.equal(isPackedCancel({ cancel_from_stage: 'PACKED' }), true);
+assert.equal(isPackedCancel({ cancel_from_stage: 'READY_NO_TRACKING' }), true);
 assert.equal(isPackedCancel({ cancel_from_stage: 'PICKED' }), false);
 
 // 전체/부분 문구
@@ -25,11 +29,13 @@ assert.equal(cancelKindBadge('PARTIAL'), '부분 취소 · 확인 필요');
 // 탭별 건수
 const counts = cancelBadgeCounts([
   { cancel_from_stage: 'NEW' },
-  { cancel_from_stage: 'PICKED' },
   { cancel_from_stage: 'PICKING' },
+  { cancel_from_stage: 'PICKED' },
   { cancel_from_stage: 'PACKED' },
+  { cancel_from_stage: 'READY_NO_TRACKING' },
+  { cancel_from_stage: 'SHIPPED' },
 ]);
-assert.deepEqual(counts, { pick: 2, ready: 1, done: 1 });
-assert.deepEqual(cancelBadgeCounts([]), { pick: 0, ready: 0, done: 0 });
+assert.deepEqual(counts, { pick: 2, pack: 1, ready: 2, done: 1 });
+assert.deepEqual(cancelBadgeCounts([]), { pick: 0, pack: 0, ready: 0, done: 0 });
 
 console.log('cancel-test OK');

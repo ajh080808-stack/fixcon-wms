@@ -91,6 +91,8 @@ async def health(request: Request) -> JSONResponse:
         "dispatch": {
             "enabled": settings.dispatch_enabled,
             "dry_run": settings.dispatch_dry_run,
+            "auto_retry_enabled": bool(getattr(settings, "dispatch_auto_retry_enabled", False)),
+            "confirm_required": True,
             "queue": dispatch_queue,
             "last_result": dispatch.last_result if dispatch is not None else {},
         },

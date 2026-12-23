@@ -78,6 +78,14 @@ class FakeRepo:
         self.calls.append(("dispatch_job_create", (shipment_ids, scope, requested_by, trigger_type)))
         return self.rpc_results.get("dispatch_job_create", {"ok": True, "job_id": 1, "shipment_count": 1, "order_count": 1})
 
+    async def dispatch_job_confirm(self, job_id: int, operator: str = "") -> None:
+        self.calls.append(("dispatch_job_confirm", (job_id, operator)))
+        job = dict(self.jobs.get(job_id) or {"job_id": job_id, "status": "QUEUED"})
+        job["confirmed_at"] = job.get("confirmed_at") or "2026-12-23T00:00:00Z"
+        if operator:
+            job["confirmed_by"] = operator
+        self.jobs[job_id] = job
+
     async def pending_job_items(self, job_id: int):
         return [i for i in self.job_items if i.get("job_id", job_id) == job_id]
 

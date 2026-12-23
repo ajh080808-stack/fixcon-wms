@@ -36,3 +36,30 @@ export function manualShipInfo(orders) {
       : '이 주문서를 무송장 출고 완료합니다. 송장 입력·2차 검수 없이 출고 확정됩니다.'
   };
 }
+
+/* v2.9: 발송 대기에서 무송장 묶음의 '실제 출고 방식' — 사람이 고르는 값(handoff_method)
+   주문서의 carrier_kind 는 참고값으로만 기본 선택을 제안하고, 언제든 바꿀 수 있다. */
+export const HANDOFF_METHODS = [
+  { value: 'VISIT', label: '방문 수령' },
+  { value: 'QUICK', label: '퀵배송' },
+  { value: 'FIXCON', label: '픽스콘 자체배송' },
+  { value: 'OTHER', label: '기타' }
+];
+
+export function handoffLabel(method) {
+  const m = String(method || '').trim().toUpperCase();
+  const hit = HANDOFF_METHODS.find((x) => x.value === m);
+  return hit ? hit.label : (m ? m : '');
+}
+
+/* 주문서 배송방법(carrier_kind) 참고값으로 출고 방식 기본값을 고른다 — 로젠·당일추가 등은 '기타'
+   (사람이 드롭다운에서 언제든 바꿀 수 있다) */
+export function defaultHandoffMethod(kind) {
+  const k = carrierKind(kind);
+  if (k === 'VISIT' || k === 'QUICK' || k === 'FIXCON') return k;
+  return 'OTHER';
+}
+
+export function handoffBadgeClass(method) {
+  return 'handoff-badge hm-' + String(method || 'OTHER').trim().toLowerCase();
+}

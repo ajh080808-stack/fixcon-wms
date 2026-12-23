@@ -114,7 +114,17 @@ class DispatchBatchService:
         requested_by: str = "",
         trigger_type: str = "MANUAL",
         background: bool = False,
+        confirmed: bool = False,
+        operator: str = "",
     ) -> dict[str, Any]:
+        # v0.7.0(v2.9) 안전 가드: 웹앱 [카페24 송장번호 일괄 전송] → 확인 모달([확인 후 실제 카페24 전송])을
+        # 눌러 confirmed=true 로 들어온 요청만 잡을 만들고 실행한다. 확인 없는 요청은 잡조차 만들지 않는다.
+        if not confirmed:
+            return {
+                "ok": False,
+                "error": "confirmation_required",
+                "message": "확인 모달 승인(confirmed=true) 없이는 카페24로 전송할 수 없습니다.",
+            }
         bad = await self._find_pending_cancel(shipment_ids)
         if bad is not None:
             return {
@@ -131,6 +141,8 @@ class DispatchBatchService:
         if not created or not created.get("ok"):
             return created or {"ok": False, "error": "no_targets"}
         job_id = int(created["job_id"])
+        # 승인 기록(confirmed_at/confirmed_by) — run_job 은 이 기록이 없는 잡을 실행하지 않는다(이중 가드)
+        await self._mark_confirmed(job_id, operator or requested_by)
         if background:
             task = asyncio.create_task(self.run_job(job_id), name=f"dispatch-job-{job_id}")
             self._tasks.add(task)
@@ -140,8 +152,31 @@ class DispatchBatchService:
         result = await self.run_job(job_id)
         return {"ok": True, "job_id": job_id, **result}
 
+    async def _mark_confirmed(self, job_id: int, operator: str) -> None:
+        fn = getattr(self.repo, "dispatch_job_confirm", None)
+        if fn is not None:
+            await fn(job_id, operator or "")
+
+    async def _job_is_confirmed(self, job_id: int) -> bool:
+        """확인 모달 승인(confirmed_at)이 기록된 잡인지 확인한다. 확인 기록이 없으면 전송하지 않는다."""
+        try:
+            job = await self.repo.get_job(job_id)
+        except Exception:
+            return False
+        if job is None:
+            return False
+        try:
+            val = job.get("confirmed_at") if hasattr(job, "get") else job["confirmed_at"]
+        except Exception:
+            return False
+        return bool(val)
+
     async def run_job(self, job_id: int, *, now: datetime | None = None) -> dict[str, Any]:
         async with self._lock_for(job_id):
+            # 이중 가드: 승인 기록이 없는 잡은 begin 조차 하지 않는다(백그라운드 재시도·직접 호출 포함)
+            if not await self._job_is_confirmed(job_id):
+                return {"ok": False, "error": "not_confirmed", "job_id": job_id,
+                        "message": "확인 모달 승인(confirmed)이 기록되지 않은 잡은 실행하지 않습니다."}
             now = now or datetime.now(timezone.utc)
             begin = await self.repo.rpc("fc_dispatch_job_begin", job_id)
             if not begin or not begin.get("ok"):
@@ -323,10 +358,16 @@ class DispatchBatchService:
         )
         return {"outcome": "refused" if refusal != "error" else "failed"}
 
-    async def retry_job(self, job_id: int, *, background: bool = True) -> dict[str, Any]:
+    async def retry_job(self, job_id: int, *, background: bool = True, confirmed: bool = False,
+                        operator: str = "") -> dict[str, Any]:
+        # 재시도도 웹앱 확인 모달 승인(confirmed=true)이 있어야만 실행한다.
+        if not confirmed:
+            return {"ok": False, "error": "confirmation_required",
+                    "message": "확인 모달 승인(confirmed=true) 없이는 재전송할 수 없습니다."}
         reset = await self.repo.reset_failed_job_items(job_id)
         if reset == 0:
             return {"ok": False, "error": "nothing_to_retry", "message": "재시도할 항목이 없습니다"}
+        await self._mark_confirmed(job_id, operator)
         job = await self.repo.get_job(job_id)
         if job is not None:
             await self.repo.pool.execute(
@@ -379,12 +420,18 @@ class DispatchRetryWorker:
     async def run_once(self, *, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now(timezone.utc)
         self.last_run = now
+        # v0.7.0(v2.9): 실제 전송 모드(DISPATCH_DRY_RUN=false)에서는 자동 재시도가 꺼져 있으면
+        # 백그라운드 워커가 잡을 이어서 보내지 않는다(오직 사용자 확인 버튼 요청만 전송).
+        if not self.service.dry_run and not bool(getattr(self.settings, "dispatch_auto_retry_enabled", False)):
+            self.last_summary = {"jobs": 0, "skipped": "auto_retry_disabled_live"}
+            return self.last_summary
         rows = await self.repo.fetch(
             """
             select distinct j.job_id
               from public.fc_dispatch_jobs j
               join public.fc_dispatch_job_items i on i.job_id = j.job_id
              where j.status in ('QUEUED', 'RUNNING')
+               and j.confirmed_at is not null
                and (i.status = 'PENDING'
                     or (i.status = 'FAILED' and (i.next_retry_at is null or i.next_retry_at <= now())))
              order by j.job_id

@@ -41,7 +41,7 @@ from .wms_api import router as wms_router
 
 log = logging.getLogger("fixcon.main")
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 
 def create_app(
@@ -160,8 +160,11 @@ def create_app(
             if cafe24_client is not None:
                 tasks.append(asyncio.create_task(outbox_worker.run(), name="stock-outbox"))
                 started.append("stock-outbox")
-                tasks.append(asyncio.create_task(dispatch_retry.run(), name="dispatch-retry"))
-                started.append("dispatch-batch")
+                # v0.7.0(v2.9): 실제 전송(DISPATCH_DRY_RUN=false)에서는 사용자 확인 버튼만 전송한다.
+                # 백그라운드 재시도(dispatch-batch)는 DRY_RUN 이거나 DISPATCH_AUTO_RETRY_ENABLED=true 일 때만 기동.
+                if settings.dispatch_dry_run or bool(getattr(settings, "dispatch_auto_retry_enabled", False)):
+                    tasks.append(asyncio.create_task(dispatch_retry.run(), name="dispatch-retry"))
+                    started.append("dispatch-batch")
                 if return_sync is not None:
                     tasks.append(asyncio.create_task(return_sync.run(), name="return-sync"))
                     started.append("return-sync")

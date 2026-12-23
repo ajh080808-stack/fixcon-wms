@@ -6,7 +6,7 @@
 - 카페24 픽스콘 본점(`jyl0403`) 단독 연동입니다.
 - 재고 기준은 개별 고유번호(시리얼) 원장이고, 금액·가격을 바꾸는 기능은 두지 않습니다.
 
-## 상태 (2026-12-23 · v2.8.0 이름 자동짝짓기·무송장 묶음출고·피킹 탭 유지)
+## 상태 (2026-12-23 · v2.9.0 4탭 개편·무송장 방식선택·수동 카페24 일괄 전송)
 
 **v2 완료** — 현장 피드백에 맞춰 **주문번호당 1장(자동 합포장 제거)** · **주문서 A4 인쇄(주문번호 QR)** · **1차 피킹 → 발송 대기(수동 짝짓기·송장) → 2차 검수(송장 → 주문서 바코드)** 흐름으로 전면 개편했습니다. 상세: `docs/V2_RENEWAL_20261222.md`.
 **운영 보강(2.3.0 · 004)** — 1차 피킹 **수동 확인**(스캔 생략: `+1 수동 확인`·`수량 전부 확인`·`전체 수동 확인`) · 발송 대기 **수령인 기준 자동 짝짓기**(이름+연락처+주소, 해제한 주문은 재자동묶임 방지) · **취소 확인 배너/버튼**(전체·부분 취소 경고 → `[취소 확인]`). 상세: `docs/V2_OPS_20261222.md`.
@@ -18,25 +18,27 @@
 
 **이름 자동짝짓기·무송장 묶음출고·피킹 탭 유지(2.8.0 · 008)** — 배송방법(`carrier_kind`)은 **참고 배지로만**(색 배지, 자동 짝짓기·버튼 노출·출고 경로의 조건에서 제거) · 자동 짝짓기 키는 **정규화 수령인 이름만**(배송방법·연락처·주소 무관, 빈 이름 제외, `auto_pair_opt_out` 유지) · **[무송장 출고 완료]**를 모든 주문·묶음 카드에서 개방 + 묶음(`shipment_id`) 단위 일괄 완료 버그 수정(`fc_shipment_manual_ship` 신규 · `status='MANUAL_SHIPPED'`로 묶음 유지, 완료 탭에 묶음 카드 그대로) · 1차 피킹 완료 시 **[발송 대기] 자동 전환 제거**(`신규·피킹` 탭 유지·전역 스캔 대기 복귀) · A4 주문서 인쇄면에서 상단 `배송방법 · N번째 출력` 줄과 하단 푸터 제거. 상세: `docs/V2_NAME_PAIR_V28_20261223.md`.
 
+**4탭 개편·무송장 출고 방식 선택·수동 카페24 송장번호 일괄 전송(2.9.0 · 009 · fixcon-sync 0.7.0)** — 상단 메인 탭을 4단계로 분리: **`신규·피킹`**(그대로 — 피킹 완료해도 머무름) / **`상품 포장`**(기존 발송 대기: PICKED 주문 짝짓기·송장 입력·2차 검수, 통과 시 `PACKED`→`발송 대기` 이동) / **`발송 대기`**(신설 최종 출고 대기실: 검수 완료 송장 건 `PACKED` + 무송장 포장 완료 건 `READY_NO_TRACKING` 공존) / **`완료·발송내역`**(실제 출고된 `SHIPPED`·`CLOSED`·`CANCELED`만). · **`[무송장 포장 완료]`**(모든 배송방법·단건·묶음): 바로 완료로 가지 않고 **`발송 대기`로 이동**(묶음 유지, 재고 무변경). · 발송 대기 공통: **[상품 포장으로 되돌리기] · [+ 주문 추가 합치기] · [송장 수정/삭제] · [이 주문 빼기(분리)]**. · 무송장 대기 건: **실제 출고 방식 선택**(`방문 수령`/`퀵배송`/`픽스콘 자체배송`/`기타` — 주문서 `carrier_kind` 참고 기본값, 자유 변경 · `handoff_method`/`handoff_note`/`handoff_at`/`handoff_by` 기록) → **[출고 완료]** → `MANUAL_SHIPPED`·완료·발송내역에 방식 배지. · 송장 대기 건: **[카페24 송장번호 일괄 전송]** → **2단계 확인 모달**(대상 주문번호·수령인·송장번호·건수 요약) → **[확인 후 실제 카페24 전송]**을 눌러야만 실제 API 호출(`confirmed:true`). · 서버: `DISPATCH_DRY_RUN=false`(확인 모달 승인 건만 실제 전송) · `DISPATCH_AUTO_RETRY_ENABLED=false`·실제 모드에서 `dispatch-batch` 워커 미기동 · `confirmed_at` 없는 잡 거부 · `FC_STOCK_PUSH_DRY_RUN=true`·자동 배송완료 OFF 유지 · 픽스콘 주문 폴링 **20초**(`CAFE24_POLL_INTERVAL_SEC=20`). 상세: `docs/V2_FOUR_TABS_V29_20261223.md`.
+
 **스마트 검색(2.7.1)** — [재고] 탭·재고 일괄 라벨·예비 스티커의 검색창을 4단계 분류 드롭다운 **위 전체 폭 큰 검색창**으로 올리고 **[×] 지우기 버튼**·결과 요약(`N건`)을 붙였습니다. 공용 매칭 `assets/lib/search.js`: 공백 토큰 **순서 무관** + **띄어쓰기 무관**(compact) 매칭 — SKU·품목명·상품명·옵션·모델·분류경로. 캐시 버스팅 `styles.css?v=20261223a`, `app.js?v=20261223a`. 상세: `docs/V2_SEARCH_20261223.md`.
 
-**안전 모드(DRY_RUN) 유지** — 카페24 쓰기(재고 PUT·발송처리 POST·자동 배송완료)는 실제로 나가지 않습니다. 아날로 시스템과는 저장소·DB·서버가 분리되어 있습니다.
+**카페24 쓰기 안전 규칙(v2.9.0)** — 재고 자동 반영(`FC_STOCK_PUSH_DRY_RUN=true`)과 자동 배송완료(`CAFE24_AUTO_DELIVERED_ENABLED=false`)는 계속 OFF, 전역 `DRY_RUN=true` 도 유지합니다. **카페24 발송처리 POST 만** `DISPATCH_DRY_RUN=false` 로, 웹앱 `발송 대기` → `[카페24 송장번호 일괄 전송]` → 확인 모달 `[확인 후 실제 카페24 전송]`(서버 `confirmed:true`)을 누른 건에 한해 실제로 나갑니다. 아날로 시스템과는 저장소·DB·서버가 분리되어 있습니다.
 
 - 웹앱(정적): 이 저장소 루트 (`index.html`, `assets/`, `test/`) → GitHub Pages `https://ajh080808-stack.github.io/fixcon-wms/`
 - Supabase: 프로젝트 `fixcon-wms` · 서울 리전 `ap-northeast-2` · ref `wakmikicathunrjqhgsa`
-- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` · `15.165.217.182` · `https://fixcon.analo.kr` (Caddy → 127.0.0.1:8081) · v0.6.0
+- 동기화 서버: AWS Lightsail 서울 `fixcon-sync` · `15.165.217.182` · `https://fixcon.analo.kr` (Caddy → 127.0.0.1:8081) · v0.7.0
 - 서버 코드: `server/` (`app/`, `deploy/`, `migrations/`, `scripts/`, `tests/`)
 
-### 주요 화면 (8탭)
-① 신규·피킹(주문서 카드·펄스/딩동 알림·A4 주문서 인쇄·1차 피킹) / ② 발송 대기(체크박스 짝짓기·해제·송장 입력/수정·무송장 출고·2차 검수 패널) / ③ 완료·발송내역(검수 완료·발송됨·카페24 마감·취소, DRY_RUN 발송처리) / ④ 재고(4단계 분류 필터·썸네일·엑셀 받기·실사 조정) / ⑤ 입고·라벨(서브탭: 입고 처리 / 라벨 인쇄·초기 전환, 아이라벨 880·CL923 도면 미리보기·칸 선택) / ⑥ 고유번호·반품 / ⑦ 입출고 내역 / ⑧ 설정(알림음·계정·운영 관리·계정/권한)
+### 주요 화면 (메인 4탭 + 보조 5탭)
+① 신규·피킹(주문서 카드·펄스/딩동 알림·A4 주문서 인쇄·1차 피킹) / ② 상품 포장(짝짓기·해제·송장 입력/수정·무송장 포장 완료·2차 검수 패널) / ③ 발송 대기(무송장 출고 방식 선택→출고 완료·카페24 송장번호 일괄 전송 2단계 확인 모달·되돌리기·추가 합치기·분리·송장 수정/삭제·발송결과) / ④ 완료·발송내역(발송됨·카페24 마감·취소·무송장 출고 방식 배지) / 보조: 재고 · 입고·라벨 · 고유번호·반품 · 입출고 내역 · 설정
 - 모든 목록·주문서·인쇄물·피킹 화면에 카페24 대표 썸네일(`fc_items.image_url`, 2,776/2,776 품목).
 - 최초 로그인 시 **인터랙티브 스포트라이트 투어(13단계)** 자동 시작, [사용 가이드]에서 언제든 재시작.
-- 폴러가 60초 주기로 신규 주문을 읽고, 5분 주기로 활성 주문의 카페24 최신 상태를 재확인해 이미 배송중·완료·취소된 주문을 자동 마감합니다.
+- 폴러가 **20초** 주기로 신규 주문을 읽고, 5분 주기로 활성 주문의 카페24 최신 상태를 재확인해 이미 배송중·완료·취소된 주문을 자동 마감합니다.
 
 ### 테스트
 ```bash
 npm test                      # node test/run-all.mjs (파서·스캔·라벨 도면·시리얼 체크섬·투어 배치·취소 배지·예비 스티커·헤더)
-cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 65개
+cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 77개
 ```
 
 ### 2단계 산출물
@@ -49,8 +51,9 @@ cd server && python3 -m pytest -q   # fixcon-sync 단위·통합 테스트 65개
 - `docs/V2_LABEL_V27_20261222.md` — 예비 스티커(PREPRINTED·상단 품목 헤더) · 당시 구매가 vs 현재 판매가 비교(웹앱 2.7.0 · 마이그레이션 007 · fixcon-sync 0.6.0)
 - `docs/V2_SEARCH_20261223.md` — 스마트 검색 UX(검색창 상단 큰 박스·[×] 지우기·다중 단어/띄어쓰기 무관 공용 매칭)(웹앱 2.7.1)
 - `docs/V2_NAME_PAIR_V28_20261223.md` — 이름 기준 자동 짝짓기(배송방법 무관)·무송장 묶음 일괄 출고·피킹 탭 유지·주문서 인쇄면 정리(웹앱 2.8.0 · 마이그레이션 008 · `assets/lib/carrier.js`)
+- `docs/V2_FOUR_TABS_V29_20261223.md` — 4탭 개편·무송장 포장 완료→발송 대기→출고 방식 선택→출고 완료·카페24 송장번호 일괄 전송 2단계 확인 모달·수동 승인 가드(웹앱 2.9.0 · fixcon-sync 0.7.0 · 마이그레이션 009)
 - `server/migrations/002_fixcon_rpcs.sql` — security definer RPC·권한 체크(`wms_has_permission`)
-- `server/app/` — pollers(`cafe24-poller` 60s), ledger, outbox(`stock-outbox`), dispatch_batch, return_sync, cafe24_delivered, reconcile, wms_api, tracking, parsers, status_map, notify
+- `server/app/` — pollers(`cafe24-poller` 20s), ledger, outbox(`stock-outbox`), dispatch_batch(확인 모달 승인 가드), return_sync, cafe24_delivered, reconcile, wms_api, tracking, parsers, status_map, notify
 - `server/scripts/backup.sh`, `server/deploy/fixcon-backup.cron` (매일 03:20 `pg_dump` → `/opt/fixcon-backup/fixcon-YYYYMMDD.sql.gz`)
 - `docs/STEP2_RESULT.md` — 검증 결과·배포·커트오버 전 확인사항
 - 1단계 산출물: `server/migrations/001_fixcon_schema.sql`, `cafe24_snapshot_20261221.summary.md`, `initial_load_*.json`

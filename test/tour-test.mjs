@@ -12,7 +12,7 @@ TOUR_STEPS.forEach((s) => {
 });
 // 브리프에서 요구한 짚어 주는 지점들
 const allTargets = TOUR_STEPS.flatMap((s) => s.targets).join(' ');
-['#tabs .tab', '#pickKpi', '#pickScanInput', '#pickList .order-card', '#verifyScanInput', '#btnDispatchAll', '#inbIssuePanel', '#btnLabelPreview', '#labelView .label-page.pickable', '#retScanInput', '#btnGuide']
+['#tabs .tab', '#pickKpi', '#pickScanInput', '#pickList .order-card', '#verifyScanInput', '#btnDispatchConfirm', '#inbIssuePanel', '#btnLabelPreview', '#labelView .label-page.pickable', '#retScanInput', '#btnGuide']
   .forEach((sel) => assert.ok(allTargets.includes(sel), 'target missing: ' + sel));
 // 도면 미리보기 단계는 before/after 훅으로 열고 닫는다
 const sheet = TOUR_STEPS.find((s) => s.id === 'labels-sheet');
