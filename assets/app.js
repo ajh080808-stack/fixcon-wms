@@ -25,6 +25,7 @@ import {
   PP_UNITS, PP_UNIT_DEFAULT, ppUnitInfo, clampPreprintQty, preprintFilterRows, preprintRowQty,
   planPreprintBatches, buildPreprintQueueBatches, preprintSummary, newPreprintRequestKey
 } from './lib/bulklabel.js';
+import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -2368,39 +2369,12 @@ function code128Svg(text) {
   } catch (e) { return ''; }
 }
 
+/* v2.9.2: 주문서 빌더는 assets/lib/printsheet.js 로 분리(순수 함수 · Node 테스트·미리보기 렌더 공용).
+   app.js 의 기존 도우미(esc·포맷·QR/바코드·품목명)를 그대로 넘겨준다. */
 function buildPrintSheetHtml(order, items) {
-  const active = items.filter((it) => it.item_status !== 'CANCELED' && (it.ordered_qty || 0) > (it.canceled_qty || 0));
-  const rows = active.map((it, idx) => {
-    const qty = Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0));
-    const img = itemImage(it.sku) || '';
-    return '<tr>' +
-      '<td>' + (idx + 1) + '</td>' +
-      '<td>' + (img ? '<img class="pi-thumb" src="' + esc(img) + '" alt="" />' : '<div class="pi-thumb-empty"></div>') + '</td>' +
-      '<td>' + esc(itemName(it.sku) || it.product_name || it.sku) +
-        (it.option_name || itemOption(it.sku) ? '<div class="pi-opt">' + esc(it.option_name || itemOption(it.sku)) + '</div>' : '') +
-        '<div class="pi-opt">' + esc(it.sku || '') + (it.cafe24_variant_code ? ' · ' + esc(it.cafe24_variant_code) : '') + '</div></td>' +
-      '<td class="pi-qty">' + fmtNum(qty) + '</td></tr>';
-  }).join('');
-  return '<div class="print-sheet">' +
-    '<div class="print-top">' +
-      '<div class="print-qr">' + qrSvg(order.order_id, 5) + '<div class="print-code128">' + code128Svg(order.order_id) + '</div></div>' +
-      '<div class="print-oid">' +
-        '<div class="p-label">주 문 서 · FIXCON</div>' +
-        '<div class="p-code">' + esc(order.order_id) + '</div>' +
-        '<div class="p-time">주문 ' + esc(kstDateTimeFull(order.ordered_at)) + '</div>' +
-      '</div>' +
-    '</div>' +
-    '<div class="print-info">' +
-      '<div class="pi-row"><span class="pi-key">수령인</span><span class="pi-val"><b>' + esc(order.receiver_name || '') + '</b></span></div>' +
-      '<div class="pi-row"><span class="pi-key">연락처</span><span class="pi-val">' + esc(order.receiver_phone || '') + '</span></div>' +
-      '<div class="pi-row full"><span class="pi-key">주소</span><span class="pi-val">' + esc((order.receiver_zip ? '[' + order.receiver_zip + '] ' : '') + (order.receiver_address || '')) + '</span></div>' +
-      '<div class="pi-row"><span class="pi-key">배송방식</span><span class="pi-val">' + esc(carrierLabel(order.carrier_kind, order.carrier_name)) + '</span></div>' +
-      '<div class="pi-row"><span class="pi-key">품목 수</span><span class="pi-val">' + active.length + '종 / ' + fmtNum(active.reduce((a, it) => a + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)), 0)) + '개</span></div>' +
-    '</div>' +
-    '<div class="print-memo">배송메모: ' + esc(order.shipping_memo || '없음') + '</div>' +
-    '<table class="print-items"><thead><tr><th style="width:8mm">NO</th><th style="width:20mm">사진</th><th>품목 · 옵션</th><th style="width:18mm;text-align:right">수량</th></tr></thead>' +
-      '<tbody>' + (rows || '<tr><td colspan="4">품목이 없습니다</td></tr>') + '</tbody></table>' +
-  '</div>';
+  return buildPrintSheetHtmlLib(order, items, {
+    esc, fmtNum, kstDateTimeFull, carrierLabel, itemImage, itemName, itemOption, qrSvg, code128Svg
+  });
 }
 
 async function printOrderSheet(orderId) {

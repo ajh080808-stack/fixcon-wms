@@ -11,4 +11,6 @@ import './bulk-label-test.mjs';
 import './preprint-test.mjs';
 import './search-test.mjs';
 import './carrier-test.mjs';
+import './phone-test.mjs';
+import './printsheet-test.mjs';
 console.log('ALL NODE TESTS PASSED');

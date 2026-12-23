@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { buildPrintSheetHtml } from '../assets/lib/printsheet.js';
+
+// app.js 도우미와 같은 모양의 스텁
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtNum = (n) => Number(n || 0).toLocaleString('ko-KR');
+const kstDateTimeFull = (iso) => String(iso || '').slice(0, 16).replace('T', ' ');
+const carrierLabel = () => '로젠택배';
+const itemImage = () => '';
+const itemName = (sku) => (sku === 'FCV-001691' ? '(일)13Mini 배터리-KC인증' : '');
+const itemOption = () => '';
+const qrSvg = () => '<svg class="stub-qr"></svg>';
+const code128Svg = () => '<svg class="stub-code128"></svg>';
+const H = { esc, fmtNum, kstDateTimeFull, carrierLabel, itemImage, itemName, itemOption, qrSvg, code128Svg };
+
+const order = {
+  order_id: '20261223-0000102',
+  ordered_at: '2026-12-23T12:49:00+09:00',
+  receiver_name: '이케이브',
+  receiver_phone: '01083740109',
+  receiver_zip: '10590',
+  receiver_address: '경기 고양시 덕양구 삼송로 170 3층',
+  carrier_kind: 'ROGEN',
+  carrier_name: '로젠택배',
+  shipping_memo: '없음'
+};
+const items = [
+  { sku: 'FCV-001691', product_name: 'x', option_name: '', ordered_qty: 1, canceled_qty: 0, item_status: 'PICKED', cafe24_variant_code: 'P0000KK000A' },
+  { sku: 'FCV-001661', product_name: '(일)11 배터리-KC인증', option_name: '', ordered_qty: 3, canceled_qty: 1, item_status: 'PICKED', cafe24_variant_code: 'P0000JJ000A' },
+  { sku: 'FCV-000000', product_name: '취소된 품목', ordered_qty: 2, canceled_qty: 2, item_status: 'CANCELED' }
+];
+
+const html = buildPrintSheetHtml(order, items, H);
+
+// ① 연락처 하이픈 포맷
+assert.match(html, /010-8374-0109/);
+assert.ok(!html.includes('01083740109'), '하이픈 없는 원문 번호가 남지 않는다');
+assert.match(html, /pi-key">연락처<\/span><span class="pi-val pi-em pi-phone">010-8374-0109</);
+
+// ② NO(번호 1, 2, 3) 열 삭제 — 헤더·본문 모두
+assert.ok(!/>\s*NO\s*</.test(html), 'NO 헤더가 없다');
+assert.equal((html.match(/<th\b/g) || []).length, 4, '헤더 칸: 사진·품목·옵션·수량·빈 여백');
+assert.equal((html.match(/<th\b[^>]*>사진<\/th>/g) || []).length, 1);
+assert.equal((html.match(/<th\b[^>]*>수량<\/th>/g) || []).length, 1);
+assert.ok(!/<td>\d+<\/td>/.test(html), '번호 숫자 칸이 없다');
+assert.equal((html.match(/<tbody>[\s\S]*?<\/tbody>/)[0].match(/<tr>/g) || []).length, 2, '취소·전량취소 품목 제외하고 2줄');
+
+// ③ 수량은 품목·옵션 바로 다음 칸(3번째)이고, 그 뒤는 내용 없는 빈 여백
+const firstRow = html.match(/<tbody><tr>([\s\S]*?)<\/tr>/)[1];
+const tds = firstRow.match(/<td\b[^>]*>[\s\S]*?<\/td>/g);
+assert.equal(tds.length, 4);
+assert.match(tds[0], /^<td class="pi-photo">/);
+assert.match(tds[1], /^<td class="pi-name">/);
+assert.equal(tds[2], '<td class="pi-qty">1</td>');
+assert.equal(tds[3], '<td class="pi-spacer"></td>');
+assert.match(html, /<th class="pi-th-qty">수량<\/th><th class="pi-th-spacer"><\/th>/);
+assert.match(html, /<col class="pi-col-photo" \/><col class="pi-col-name" \/><col class="pi-col-qty" \/><col class="pi-col-rest" \/>/);
+const secondRow = html.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>([\s\S]*?)<\/tr>/g)[1];
+assert.match(secondRow, /<td class="pi-qty">2<\/td>/, '주문수량-취소수량 = 2');
+
+// ④ 수령인·연락처 큰 글씨 클래스(pi-em), 주소 등 다른 행은 그대로
+assert.match(html, /pi-key">수령인<\/span><span class="pi-val pi-em">이케이브</);
+assert.ok(!html.includes('<b>이케이브</b>'));
+assert.match(html, /pi-key">주소<\/span><span class="pi-val">\[10590\]/);
+assert.match(html, /pi-key">배송방식<\/span><span class="pi-val">로젠택배/);
+assert.match(html, /품목 수<\/span><span class="pi-val">2종 \/ 3개/);
+
+// 기존 유지 항목(QR·Code128·배송메모·주문번호)
+assert.match(html, /stub-qr/);
+assert.match(html, /stub-code128/);
+assert.match(html, /배송메모: 없음/);
+assert.match(html, /20261223-0000102/);
+assert.ok(!html.includes('print-foot'));
+
+// 빈 품목: colspan 이 실제 칸 수(4)와 일치
+const emptyHtml = buildPrintSheetHtml(order, [{ sku: 'X', ordered_qty: 1, canceled_qty: 1, item_status: 'CANCELED' }], H);
+assert.match(emptyHtml, /<tbody><tr><td colspan="4">품목이 없습니다<\/td><\/tr><\/tbody>/);
+
+// XSS 이스케이프 유지
+const xss = buildPrintSheetHtml({ ...order, receiver_name: '<img src=x onerror=1>' }, items, H);
+assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
+assert.ok(!xss.includes('<img src=x'));
+
+console.log('printsheet-test passed');
