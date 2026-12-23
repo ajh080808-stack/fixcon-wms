@@ -40,23 +40,25 @@ assert.match(html, /pi-key">연락처<\/span><span class="pi-val pi-em pi-phone"
 
 // ② NO(번호 1, 2, 3) 열 삭제 — 헤더·본문 모두
 assert.ok(!/>\s*NO\s*</.test(html), 'NO 헤더가 없다');
-assert.equal((html.match(/<th\b/g) || []).length, 4, '헤더 칸: 사진·빈 여백·품목·옵션·수량');
+assert.equal((html.match(/<th\b/g) || []).length, 4, '헤더 칸: 빈 여백·사진·품목·옵션·수량');
 assert.equal((html.match(/<th\b[^>]*>사진<\/th>/g) || []).length, 1);
 assert.equal((html.match(/<th\b[^>]*>수량<\/th>/g) || []).length, 1);
 assert.ok(!/<td>\d+<\/td>/.test(html), '번호 숫자 칸이 없다');
 assert.equal((html.match(/<tbody>[\s\S]*?<\/tbody>/)[0].match(/<tr>/g) || []).length, 2, '취소·전량취소 품목 제외하고 2줄');
 
-// ③ v2.9.3: 사진(1번째) | 빈 여백(2번째) | 품목·옵션(3번째) | 수량(4번째, 오른쪽 끝)
+// ③ v2.9.5: 빈 여백(1번째, 95mm) | 사진(2번째, 18mm) | 품목·옵션(3번째, 62mm) | 수량(4번째, 15mm, 오른쪽 끝)
 const firstRow = html.match(/<tbody><tr>([\s\S]*?)<\/tr>/)[1];
 const tds = firstRow.match(/<td\b[^>]*>[\s\S]*?<\/td>/g);
 assert.equal(tds.length, 4);
-assert.match(tds[0], /^<td class="pi-photo">/);
-assert.equal(tds[1], '<td class="pi-spacer"></td>');
+assert.equal(tds[0], '<td class="pi-spacer"></td>');
+assert.match(tds[1], /^<td class="pi-photo">/);
 assert.match(tds[2], /^<td class="pi-name">/);
 assert.equal(tds[3], '<td class="pi-qty">1</td>');
+assert.ok(firstRow.indexOf('class="pi-spacer"') < firstRow.indexOf('class="pi-photo"'), '빈 여백 뒤에 사진');
+assert.ok(firstRow.indexOf('class="pi-photo"') < firstRow.indexOf('class="pi-name"'), '사진 바로 오른쪽에 품목·옵션');
 assert.ok(firstRow.indexOf('class="pi-name"') < firstRow.indexOf('class="pi-qty"'), '품목·옵션 바로 오른쪽에 수량');
-assert.match(html, /<th class="pi-th-photo">사진<\/th><th class="pi-th-spacer"><\/th><th class="pi-th-name">품목 · 옵션<\/th><th class="pi-th-qty">수량<\/th>/);
-assert.match(html, /<col class="pi-col-photo" \/><col class="pi-col-rest" \/><col class="pi-col-name" \/><col class="pi-col-qty" \/>/);
+assert.match(html, /<th class="pi-th-spacer"><\/th><th class="pi-th-photo">사진<\/th><th class="pi-th-name">품목 · 옵션<\/th><th class="pi-th-qty">수량<\/th>/);
+assert.match(html, /<col class="pi-col-rest" \/><col class="pi-col-photo" \/><col class="pi-col-name" \/><col class="pi-col-qty" \/>/);
 const secondRow = html.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].match(/<tr>([\s\S]*?)<\/tr>/g)[1];
 assert.match(secondRow, /<td class="pi-qty">2<\/td>/, '주문수량-취소수량 = 2');
 
@@ -83,18 +85,22 @@ const xss = buildPrintSheetHtml({ ...order, receiver_name: '<img src=x onerror=1
 assert.ok(xss.includes('&lt;img src=x onerror=1&gt;'));
 assert.ok(!xss.includes('<img src=x'));
 
-// ⑤ v2.9.4: CSS 기준 — 사진 20mm | 빈 여백 75mm(→ 정중앙 95mm) | 품목·옵션 79mm(왼쪽 정렬) | 수량 16mm(오른쪽 정렬) = 190mm
+// ⑤ v2.9.5: CSS 기준 — 빈 여백 95mm(→ 왼쪽 절반 0~95mm 통째) | 사진 18mm(왼쪽 정렬) | 품목·옵션 62mm(왼쪽 정렬) | 수량 15mm(오른쪽 정렬) = 190mm
 const css = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
-assert.match(css, /\.print-items col\.pi-col-photo \{ width: 20mm; \}/);
-assert.match(css, /\.print-items col\.pi-col-rest \{ width: 75mm; \}/, '빈 여백 75mm → 20+75=95mm 정중앙');
-assert.match(css, /\.print-items col\.pi-col-name \{ width: 79mm; \}/);
-assert.match(css, /\.print-items col\.pi-col-qty \{ width: 16mm; \}/);
+assert.match(css, /\.print-items col\.pi-col-rest \{ width: 95mm; \}/, '빈 여백 95mm = 왼쪽 절반');
+assert.match(css, /\.print-items col\.pi-col-photo \{ width: 18mm; \}/);
+assert.match(css, /\.print-items col\.pi-col-name \{ width: 62mm; \}/);
+assert.match(css, /\.print-items col\.pi-col-qty \{ width: 15mm; \}/);
+assert.match(css, /\.print-items th\.pi-th-photo \{ text-align: left; \}/, '사진 헤더 왼쪽 정렬');
+assert.match(css, /\.print-items td\.pi-photo \{ text-align: left; \}/, '사진 본문 왼쪽 정렬');
+assert.match(css, /\.print-items \.pi-thumb \{ width: 14mm; height: 14mm;/, '썸네일 14mm');
+assert.match(css, /\.print-items \.pi-thumb-empty \{ width: 14mm; height: 14mm;/, '빈 썸네일 14mm');
 assert.match(css, /\.print-items th\.pi-th-name \{ text-align: left; \}/, '품목·옵션 헤더 왼쪽 정렬');
 assert.match(css, /\.print-items th\.pi-th-qty \{ text-align: right; \}/, '수량 헤더 오른쪽 정렬');
 assert.match(css, /\.print-items \.pi-name \{ text-align: left; word-break: keep-all; overflow-wrap: anywhere; \}/, '품목·옵션 본문 왼쪽 정렬·줄바꿈');
 assert.match(css, /\.print-items \.pi-qty \{[^}]*text-align: right;[^}]*\}/, '수량 본문 오른쪽 정렬');
 assert.match(css, /\.print-items \.pi-name \.pi-opt \{ text-align: left; \}/, '옵션·SKU 줄 왼쪽 정렬');
-assert.equal(20 + 75 + 79 + 16, 190, '칸 폭 합 = A4 인쇄 폭 190mm');
+assert.equal(95 + 18 + 62 + 15, 190, '칸 폭 합 = A4 인쇄 폭 190mm');
 
 // ⑥ v2.9.4: 상단 헤더(.print-top) 컴팩트 — 기존 62.5mm → 약 33.5mm
 assert.match(css, /\.print-top \{[^}]*gap: 5mm;[^}]*padding-bottom: 2\.5mm;[^}]*\}/);

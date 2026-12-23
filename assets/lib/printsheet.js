@@ -1,9 +1,10 @@
 /* A4 주문서(인쇄) HTML 빌더 — 순수 함수 (node test/printsheet-test.mjs 로 검증)
-   v2.9.4:
-     사진 20mm | 빈 여백(pi-spacer) 75mm | 품목·옵션 79mm | 수량 16mm = 190mm
-        빈 여백(75mm) 끝이 정확히 가로 정중앙(20 + 75 = 95mm, 50%).
-        품목·옵션은 정중앙선에서 text-align: left, 수량은 text-align: right(세로 가운데).
-   v2.9.3 (유지): 칸 순서 사진 | 빈 여백(pi-spacer) | 품목·옵션 | 수량
+   v2.9.5:
+     빈 여백(pi-spacer) 95mm | 사진 18mm | 품목·옵션 62mm | 수량 15mm = 190mm
+        왼쪽 절반(0~95mm)은 통째로 빈 여백, 오른쪽 절반(95~190mm)에 사진 + 품목·옵션 + 수량 세 칸.
+        사진은 왼쪽 정렬(썸네일 14mm), 품목·옵션은 text-align: left, 수량은 text-align: right(세로 가운데).
+   v2.9.4 (유지): 상단 헤더 컴팩트(QR 22mm·Code128 44×8mm·주문번호 16pt)
+   v2.9.3 (유지): 칸 순서 빈 여백(pi-spacer) | 사진 | 품목·옵션 | 수량
    v2.9.2 (유지):
      ① 연락처(수령인 전화) 하이픈 포맷 — formatPhoneKR
      ② NO(번호 1, 2, 3) 열 제거
@@ -17,8 +18,8 @@ export function buildPrintSheetHtml(order, items, h) {
     const qty = Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0));
     const img = itemImage(it.sku) || '';
     return '<tr>' +
-      '<td class="pi-photo">' + (img ? '<img class="pi-thumb" src="' + esc(img) + '" alt="" />' : '<div class="pi-thumb-empty"></div>') + '</td>' +
       '<td class="pi-spacer"></td>' +
+      '<td class="pi-photo">' + (img ? '<img class="pi-thumb" src="' + esc(img) + '" alt="" />' : '<div class="pi-thumb-empty"></div>') + '</td>' +
       '<td class="pi-name">' + esc(itemName(it.sku) || it.product_name || it.sku) +
         (it.option_name || itemOption(it.sku) ? '<div class="pi-opt">' + esc(it.option_name || itemOption(it.sku)) + '</div>' : '') +
         '<div class="pi-opt">' + esc(it.sku || '') + (it.cafe24_variant_code ? ' · ' + esc(it.cafe24_variant_code) : '') + '</div></td>' +
@@ -42,8 +43,8 @@ export function buildPrintSheetHtml(order, items, h) {
     '</div>' +
     '<div class="print-memo">배송메모: ' + esc(order.shipping_memo || '없음') + '</div>' +
     '<table class="print-items">' +
-      '<colgroup><col class="pi-col-photo" /><col class="pi-col-rest" /><col class="pi-col-name" /><col class="pi-col-qty" /></colgroup>' +
-      '<thead><tr><th class="pi-th-photo">사진</th><th class="pi-th-spacer"></th><th class="pi-th-name">품목 · 옵션</th><th class="pi-th-qty">수량</th></tr></thead>' +
+      '<colgroup><col class="pi-col-rest" /><col class="pi-col-photo" /><col class="pi-col-name" /><col class="pi-col-qty" /></colgroup>' +
+      '<thead><tr><th class="pi-th-spacer"></th><th class="pi-th-photo">사진</th><th class="pi-th-name">품목 · 옵션</th><th class="pi-th-qty">수량</th></tr></thead>' +
       '<tbody>' + (rows || '<tr><td colspan="4">품목이 없습니다</td></tr>') + '</tbody>' +
     '</table>' +
   '</div>';
