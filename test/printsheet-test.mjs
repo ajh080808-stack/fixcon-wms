@@ -96,4 +96,12 @@ assert.match(css, /\.print-items \.pi-qty \{[^}]*text-align: right;[^}]*\}/, '�
 assert.match(css, /\.print-items \.pi-name \.pi-opt \{ text-align: left; \}/, '옵션·SKU 줄 왼쪽 정렬');
 assert.equal(20 + 75 + 79 + 16, 190, '칸 폭 합 = A4 인쇄 폭 190mm');
 
+// ⑥ v2.9.4: 상단 헤더(.print-top) 컴팩트 — 기존 62.5mm → 약 33.5mm
+assert.match(css, /\.print-top \{[^}]*gap: 5mm;[^}]*padding-bottom: 2\.5mm;[^}]*\}/);
+assert.match(css, /\.print-qr svg \{ width: 22mm; height: 22mm;/);
+assert.match(css, /\.print-code128 svg \{ width: 100%; height: 8mm;/);
+assert.match(css, /\.print-oid \.p-code \{[^}]*font-size: 16pt;/);
+assert.match(css, /\.print-oid \.p-label \{ font-size: 8pt;/);
+assert.match(css, /\.print-oid \.p-time \{[^}]*font-size: 9pt;/);
+
 console.log('printsheet-test passed');

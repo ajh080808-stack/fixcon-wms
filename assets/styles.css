@@ -2377,15 +2377,17 @@ div.fc-kpi:hover { border-color: var(--line); }
 /* ---------- 주문서 A4 인쇄 ---------- */
 .print-root { display: none; }
 .print-sheet { width: 190mm; margin: 0 auto; color: #000; background: #fff; font-family: "Pretendard Variable", Pretendard, "Malgun Gothic", sans-serif; }
-.print-top { display: flex; align-items: center; gap: 10mm; border-bottom: 2px solid #000; padding-bottom: 5mm; }
+/* v2.9.4: 상단 헤더(QR·Code128·주문번호) 높이를 기존 62.5mm → 약 33.5mm(≈54%)로 축소.
+   QR 22mm·Code128 칸 높이 8mm(바코드 가로 폭 44mm 는 그대로라 모듈 폭 0.21mm·실제 바코드 높이 7.3mm 로 스캔 품질 유지). */
+.print-top { display: flex; align-items: center; gap: 5mm; border-bottom: 2px solid #000; padding-bottom: 2.5mm; }
 .print-qr { flex: 0 0 44mm; text-align: center; }
-.print-qr svg { width: 42mm; height: 42mm; display: block; margin: 0 auto; }
-.print-code128 { margin-top: 2mm; }
-.print-code128 svg { width: 100%; height: 13mm; display: block; }
+.print-qr svg { width: 22mm; height: 22mm; display: block; margin: 0 auto; }
+.print-code128 { margin-top: 1mm; }
+.print-code128 svg { width: 100%; height: 8mm; display: block; }
 .print-oid { flex: 1; min-width: 0; }
-.print-oid .p-label { font-size: 10pt; letter-spacing: .12em; color: #333; }
-.print-oid .p-code { font-family: "JetBrains Mono", monospace; font-size: 27pt; font-weight: 800; letter-spacing: -.01em; line-height: 1.15; word-break: break-all; }
-.print-oid .p-time { font-family: "JetBrains Mono", monospace; font-size: 12pt; margin-top: 1.5mm; }
+.print-oid .p-label { font-size: 8pt; letter-spacing: .12em; color: #333; }
+.print-oid .p-code { font-family: "JetBrains Mono", monospace; font-size: 16pt; font-weight: 800; letter-spacing: -.01em; line-height: 1.15; word-break: break-all; }
+.print-oid .p-time { font-family: "JetBrains Mono", monospace; font-size: 9pt; margin-top: .8mm; }
 .print-info { display: grid; grid-template-columns: 1fr 1fr; gap: 2mm 6mm; border-bottom: 1px solid #000; padding: 4mm 0; font-size: 11pt; }
 .print-info .pi-row { display: flex; gap: 3mm; align-items: baseline; }
 .print-info .pi-key { flex: 0 0 22mm; font-weight: 700; color: #222; }
