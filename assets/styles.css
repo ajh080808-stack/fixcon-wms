@@ -2399,7 +2399,6 @@ div.fc-kpi:hover { border-color: var(--line); }
 .print-items .pi-thumb-empty { width: 16mm; height: 16mm; border: 1px dashed #999; }
 .print-items .pi-qty { font-family: "JetBrains Mono", monospace; font-size: 16pt; font-weight: 800; text-align: right; white-space: nowrap; }
 .print-items .pi-opt { color: #333; font-size: 10pt; }
-.print-foot { margin-top: 4mm; font-size: 9pt; color: #333; display: flex; justify-content: space-between; }
 
 @media print {
   @page { size: A4; margin: 10mm; }
@@ -2571,3 +2570,17 @@ div.fc-kpi:hover { border-color: var(--line); }
   .scan-ready { max-width: calc(100vw - 16px); }
 }
 .cancel-ship-note { font-size: 12px; font-weight: 800; color: #b91c1c; }
+
+/* ---------- v2.8: 배송방법은 참고 배지로만 — 눈에 띄게 색구분 · 무송장 출고 완료 묶음 카드 ---------- */
+.badge.carrier-badge { font-size: 12px; font-weight: 800; padding: 3px 8px; border-radius: 4px; border-width: 1.5px; letter-spacing: .01em; }
+.badge.carrier-badge.ck-rogen { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.badge.carrier-badge.ck-same_day_add { background: #f59e0b; color: #3b2600; border-color: #d97706; }
+.badge.carrier-badge.ck-quick { background: #dc2626; color: #fff; border-color: #dc2626; }
+.badge.carrier-badge.ck-visit { background: #0f766e; color: #fff; border-color: #0f766e; }
+.badge.carrier-badge.ck-fixcon { background: #15803d; color: #fff; border-color: #15803d; }
+.badge.carrier-badge.ck-other { background: #475569; color: #fff; border-color: #475569; }
+.done-group.packed-card.manual-shipped { border-left-color: #15803d; }
+.done-group.packed-card.manual-shipped .done-group-head .grp-chip { background: #dcfce7; color: #166534; }
+@media (max-width: 760px) {
+  .badge.carrier-badge { font-size: 11.5px; padding: 2px 6px; }
+}

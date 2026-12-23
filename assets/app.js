@@ -15,6 +15,7 @@ import {
 import { matchesStockItem } from './lib/search.js';
 import { buildStockExcelWorkbook, stockExcelFileName } from './lib/stockexcel.js';
 import { cancelTabOf, cancelKindTitle, cancelKindBadge, isCancelPending, cancelBadgeCounts, isPackedCancel } from './lib/cancel.js';
+import { carrierLabel, carrierBadgeClass, manualShipInfo } from './lib/carrier.js';
 import { installGlobalScanner, classifyScan } from './lib/scanner.js';
 import {
   clampIssueQty, clampSplitQty, bulkFilterRows, bulkSummary, presetShortName, stockFilterToBulk, newBulkRequestKey,
@@ -221,12 +222,9 @@ function thumbHtml(sku, cls, urlOverride) {
   return '<span class="thumb empty' + (cls ? ' ' + cls : '') + '"></span>';
 }
 
-const CARRIER_KO = { ROGEN: '로젠택배', SAME_DAY_ADD: '당일 추가', QUICK: '퀵배송', VISIT: '방문 수령', FIXCON: '픽스콘 자체배송', OTHER: '기타' };
-const MANUAL_KINDS = ['QUICK', 'VISIT', 'FIXCON', 'OTHER'];
+/* v2.8: 배송방법은 참고 배지 전용 — 자동 짝짓기·버튼 노출·출고 경로의 조건으로 쓰지 않는다(assets/lib/carrier.js) */
 function carrierBadge(kind, name) {
-  const k = String(kind || 'ROGEN');
-  const cls = k === 'ROGEN' ? '' : (MANUAL_KINDS.includes(k) ? ' warn' : ' blue');
-  return '<span class="badge' + cls + '">' + esc(CARRIER_KO[k] || name || k) + '</span>';
+  return '<span class="badge ' + carrierBadgeClass(kind) + '" title="배송방법(참고 표시) — 자동 짝짓기·무송장 출고는 사람이 직접 선택합니다">' + esc(carrierLabel(kind, name)) + '</span>';
 }
 const STAGE_KO = { NEW: '신규', PICKING: '피킹 중', PICKED: '발송 대기', PACKED: '검수 완료', SHIPPED: '발송됨', CLOSED: '마감', CANCELED: '취소' };
 const STAGE_CLS = { NEW: 'blue', PICKING: 'blue', PICKED: 'warn', PACKED: 'purple', SHIPPED: 'ok', CLOSED: 'gray', CANCELED: 'err' };
@@ -1026,6 +1024,18 @@ function renderPickModal() {
   });
 }
 
+/* 1차 피킹 완료: 모달만 닫고 [신규·피킹] 탭에 그대로 머무른다(탭 자동 전환 없음).
+   목록을 새로 고치고 전역 스캔 대기 상태로 돌아가 다음 주문서 바코드를 클릭 없이 바로 찍게 한다. */
+function finishPickModal() {
+  const ctx = state.pick.ctx;
+  const ctl = ctx && ctx.ctl;
+  setTimeout(() => {
+    try { if (ctl) ctl.close(); } catch (e) {}
+    if (state.view === 'pick') loadPick().catch(() => {});
+    try { if (globalScanner) globalScanner.emitState(); } catch (e) {}
+  }, 400);
+}
+
 async function manualPickLine(orderItemId, mode) {
   const ctx = state.pick.ctx;
   if (!ctx) return;
@@ -1037,12 +1047,11 @@ async function manualPickLine(orderItemId, mode) {
     const res = await rpc('fc_manual_pick_item', { p_order_id: ctx.orderId, p_order_item_id: orderItemId, p_delta: delta });
     playOk();
     if (res.all_done) {
-      ctx.alert = { kind: 'ok', text: '전체 수량을 확인했습니다 — 발송 대기로 이동합니다' };
+      ctx.alert = { kind: 'ok', text: '전체 수량을 확인했습니다 — 피킹 완료' };
       flash('ok', '수동 확인 완료', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
       renderPickModal();
-      toast('피킹 완료(수동 확인) · ' + ctx.orderId + ' → 발송 대기로 이동', 'ok', 2600);
-      const ctl = ctx.ctl;
-      setTimeout(() => { try { ctl.close(); } catch (e) {} if (state.view === 'pick') switchView('ready'); else loadPick().catch(() => {}); }, 650);
+      toast('피킹 완료(수동 확인) · ' + ctx.orderId + ' — 다음 주문서를 바로 찍으세요', 'ok', 2600);
+      finishPickModal();
       return;
     }
     flash('ok', '수동 확인', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
@@ -1067,12 +1076,11 @@ async function manualPickAll() {
       await reloadPickCtx(); renderPickModal(); if (state.view === 'pick') loadPick().catch(() => {});
       return;
     }
-    ctx.alert = { kind: 'ok', text: '모든 품목을 수동으로 확인했습니다 (' + res.lines + '줄 · ' + res.added_qty + '개) — 발송 대기로 이동합니다' };
+    ctx.alert = { kind: 'ok', text: '모든 품목을 수동으로 확인했습니다 (' + res.lines + '줄 · ' + res.added_qty + '개) — 피킹 완료' };
     flash('ok', '전체 수동 확인 완료', esc(ctx.orderId));
     renderPickModal();
-    toast('전체 수동 확인 · ' + ctx.orderId + ' → 발송 대기로 이동', 'ok', 2600);
-    const ctl = ctx.ctl;
-    setTimeout(() => { try { ctl.close(); } catch (e) {} if (state.view === 'pick') switchView('ready'); else loadPick().catch(() => {}); }, 650);
+    toast('전체 수동 확인 · ' + ctx.orderId + ' — 다음 주문서를 바로 찍으세요', 'ok', 2600);
+    finishPickModal();
   } catch (err) {
     playErr();
     flash('err', '수동 확인 거절', esc(err.message || ''));
@@ -1101,11 +1109,10 @@ async function submitPickItemScan(rawOverride) {
     playOk();
     flash('ok', res.all_done ? '피킹 완료' : '통과', '<span class="mono">' + esc(res.display_name || res.sku) + '</span> · ' + res.picked_qty + '/' + res.needed);
     if (res.all_done) {
-      ctx.alert = { kind: 'ok', text: '모든 수량을 채웠습니다 — 발송 대기로 이동합니다' };
+      ctx.alert = { kind: 'ok', text: '모든 수량을 채웠습니다 — 피킹 완료' };
       renderPickModal();
-      toast('피킹 완료 · ' + ctx.orderId + ' → 발송 대기로 이동', 'ok', 2600);
-      const ctl = ctx.ctl;
-      setTimeout(() => { try { ctl.close(); } catch (e) {} if (state.view === 'pick') switchView('ready'); else loadPick().catch(() => {}); }, 650);
+      toast('피킹 완료 · ' + ctx.orderId + ' — 다음 주문서를 바로 찍으세요', 'ok', 2600);
+      finishPickModal();
       return;
     }
     ctx.alert = { kind: 'ok', text: '통과 · ' + (res.display_name || res.sku) + ' (' + res.picked_qty + '/' + res.needed + ')' };
@@ -1125,7 +1132,7 @@ async function submitPickItemScan(rawOverride) {
 const READY_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '일부 검수됨']];
 
 async function loadReady() {
-  // 같은 수령인(이름·연락처·주소) 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(멱등).
+  // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
   try { await rpc('fc_auto_pair_scan', {}); } catch (e) {}
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
@@ -1238,7 +1245,6 @@ function readyOrderRowHtml(ord, links, ship) {
   const items = o.items.filter((it) => it.order_id === ord.order_id && it.item_status !== 'CANCELED' && Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0) - (it.shipped_qty || 0)) > 0);
   const itemChips = items.map((it) => '<span class="ready-item">' + thumbHtml(it.sku, 'sm') +
     '<span>' + esc(itemName(it.sku) || it.product_name || it.sku) + ' <b class="mono">× ' + Math.max(0, it.ordered_qty - it.canceled_qty - it.shipped_qty) + '</b></span></span>').join('');
-  const manual = MANUAL_KINDS.includes(ord.carrier_kind);
   return '<div class="ready-order' + (verified ? ' verified' : '') + (sel ? ' sel' : '') + '" data-ready-order="' + esc(ord.order_id) + '">' +
     '<input type="checkbox" data-ready-check="' + esc(ord.order_id) + '"' + (sel ? ' checked' : '') + ' aria-label="' + esc(ord.order_id) + ' 선택" />' +
     '<div class="ready-order-main">' +
@@ -1253,7 +1259,7 @@ function readyOrderRowHtml(ord, links, ship) {
       '<div class="ready-actions">' +
         (ord.cancel_kind && !ord.cancel_ack_at ? '<button class="btn small danger" type="button" data-cancel-ack="' + esc(ord.order_id) + '" data-cancel-kind="' + esc(ord.cancel_kind) + '" data-cancel-sig="' + esc(ord.cancel_sig || '') + '" data-cancel-from="' + esc(ord.cancel_from_stage || '') + '">취소 확인</button>' : '') +
         '<button class="btn small ghost" type="button" data-print-order="' + esc(ord.order_id) + '">주문서 재인쇄</button>' +
-        (manual ? '<button class="btn small" type="button" data-manual-ship="' + esc(ord.order_id) + '">무송장 출고 완료</button>' : '') +
+        '<button class="btn small" type="button" data-manual-ship="' + esc(ord.order_id) + '" title="이 주문서(묶음이면 묶음 전체)를 무송장 출고 완료합니다">무송장 출고 완료</button>' +
       '</div>' +
     '</div>' +
   '</div>';
@@ -1262,12 +1268,11 @@ function readyOrderRowHtml(ord, links, ship) {
 function readyCardHtml(c) {
   if (c.kind === 'single') {
     const ord = c.orders[0];
-    const manual = MANUAL_KINDS.includes(ord.carrier_kind);
     return '<div class="ready-group ungrouped" data-group-card="single:' + esc(ord.order_id) + '">' +
       '<div class="ready-group-head"><span class="badge gray">단건</span><span class="track-pill none">송장 미입력</span>' +
         '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">' +
           '<button class="btn small" type="button" data-order-track="' + esc(ord.order_id) + '">송장 입력</button>' +
-          (manual ? '<button class="btn small" type="button" data-manual-ship="' + esc(ord.order_id) + '">무송장 출고 완료</button>' : '') +
+          '<button class="btn small" type="button" data-manual-ship="' + esc(ord.order_id) + '" title="이 주문서를 무송장 출고 완료합니다">무송장 출고 완료</button>' +
         '</div></div>' +
       readyOrderRowHtml(ord, [], null) +
     '</div>';
@@ -1278,7 +1283,7 @@ function readyCardHtml(c) {
   const total = c.orders.length;
   const st = ship.status === 'PACKED' ? '<span class="badge ok">검수 완료</span>' : (verifiedCount ? '<span class="badge blue">검수 ' + verifiedCount + '/' + total + '</span>' : '<span class="badge warn">검수 전</span>');
   const pairBadge = ship.pair_mode === 'AUTO'
-    ? '<span class="badge auto" title="같은 수령인(이름·연락처·주소) 주문서가 자동으로 한 묶음이 되었습니다">수령인 자동 짝짓기</span>'
+    ? '<span class="badge auto" title="정규화된 수령인 이름만으로 자동 짝짓기 — 연락처·주소가 달라도 묶일 수 있으니 확인 후 필요하면 [짝짓기 해제]">수령인 이름 자동 짝짓기</span>'
     : '<span class="badge manual" title="체크박스로 직접 선택해 짝지은 묶음입니다">수동 짝짓기</span>';
   return '<div class="ready-group ' + cls + '" data-group-card="ship:' + esc(ship.shipment_id) + '" data-pair-mode="' + esc(ship.pair_mode || 'MANUAL') + '">' +
     '<div class="ready-group-head">' +
@@ -1289,6 +1294,7 @@ function readyCardHtml(c) {
       '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">' +
         '<button class="btn small primary" type="button" data-group-track="' + esc(ship.shipment_id) + '">' + (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>' +
         (ship.tracking_no ? '<button class="btn small ghost" type="button" data-group-clear="' + esc(ship.shipment_id) + '" title="송장번호를 지우고 미입력으로 되돌립니다(검수 초기화 · 짝짓기 유지)">송장 삭제</button>' : '') +
+        '<button class="btn small" type="button" data-manual-ship-group="' + esc(ship.shipment_id) + '" title="이 묶음의 주문서 전체를 한 번에 무송장 출고 완료합니다">무송장 출고 완료</button>' +
         '<button class="btn small" type="button" data-unpair="' + esc(ship.shipment_id) + '">짝짓기 해제</button>' +
       '</div>' +
     '</div>' +
@@ -1376,14 +1382,47 @@ async function openOrderTracking(orderId) {
   } catch (err) { playErr(); toast(err.message || '송장 입력을 열 수 없습니다', 'err', 3800); }
 }
 
-async function actManualShip(orderId) {
-  if (!confirm('주문서 ' + orderId + ' 를 무송장 출고 완료할까요?\n(퀵배송·방문 수령·픽스콘 자체배송 등 송장 없이 나가는 주문)')) return;
+/* 발송 대기에서 주문이 들어 있는 활성 묶음(송장·짝짓기) 찾기 — 없으면 null(단건) */
+function readyShipmentForOrder(orderId) {
+  const link = (state.ready.links || []).find((l) => l.order_id === orderId && state.ready.shipments.has(l.shipment_id));
+  return link ? state.ready.shipments.get(link.shipment_id) : null;
+}
+
+/* v2.8: 무송장 출고 완료는 모든 배송방법에 개방 — 묶음이면 묶음(shipment_id) 전체를 한 번에 출고 확정 */
+async function actManualShipGroup(shipmentId, shipOpt) {
+  const sid = Number(shipmentId);
+  const ship = shipOpt || state.ready.shipments.get(sid) || {};
+  const members = (state.ready.orders || []).filter((o) => {
+    const l = (state.ready.links || []).find((x) => x.order_id === o.order_id);
+    return l && Number(l.shipment_id) === sid;
+  });
+  const info = manualShipInfo(members.length ? members : [{ order_id: ship.primary_order_id || '' }]);
+  const count = members.length || 1;
+  const msg = '묶음 #' + sid + ' (주문서 ' + count + '장)을 무송장 출고 완료할까요?\n' + info.text +
+    '\n(배송방법과 관계없이 사람이 직접 선택한 무송장 출고 — 송장 입력·2차 검수 없이 출고 확정됩니다)' +
+    (ship.tracking_no ? '\n입력된 송장번호 ' + ship.tracking_no + ' 는 기록(note)만 남기고 지웁니다.' : '');
+  if (!confirm(msg)) return;
   try {
-    await rpc('fc_order_manual_ship', { p_order_id: orderId });
-    playOk(); flash('ok', '무송장 출고 완료', esc(orderId));
-    toast('무송장 출고 완료 — 완료·발송내역으로 이동했습니다', 'ok');
+    const res = await rpc('fc_shipment_manual_ship', { p_shipment_id: sid });
+    playOk();
+    flash('ok', '무송장 출고 완료', '묶음 #' + esc(sid) + ' · ' + esc(res.count || count) + '장');
+    toast('무송장 출고 완료 — 묶음 #' + sid + ' · ' + (res.count || count) + '장 (완료·발송내역에서 확인하세요)', 'ok', 3200);
     await loadReady();
-  } catch (err) { playErr(); toast(err.message || '출고 완료 실패', 'err', 4000); }
+  } catch (err) { playErr(); toast(err.message || '출고 완료 실패', 'err', 4200); }
+}
+
+async function actManualShip(orderId) {
+  // 묶음에 들어 있는 주문서를 누르면 주문 1건만 떼지 않고 묶음 전체를 한 번에 출고 완료한다
+  const ship = readyShipmentForOrder(orderId);
+  if (ship) { await actManualShipGroup(ship.shipment_id, ship); return; }
+  if (!confirm('주문서 ' + orderId + ' 를 무송장 출고 완료할까요?\n(배송방법과 관계없이 사람이 직접 선택한 무송장 출고 — 송장 입력·2차 검수 없이 출고 확정됩니다)')) return;
+  try {
+    const res = await rpc('fc_order_manual_ship', { p_order_id: orderId });
+    if (res && res.mode === 'GROUP') { toast('무송장 출고 완료 — 묶음 전체 ' + (res.count || '') + '장', 'ok', 3200); await loadReady(); return; }
+    playOk(); flash('ok', '무송장 출고 완료', esc(orderId));
+    toast('무송장 출고 완료 — [완료·발송내역]에서 확인하세요', 'ok', 2800);
+    await loadReady();
+  } catch (err) { playErr(); toast(err.message || '출고 완료 실패', 'err', 4200); }
 }
 
 /* ---------- 2차 검수 ---------- */
@@ -1563,7 +1602,7 @@ function donePackedCardHtml(g, pendingIds, pendingShip) {
       '<span class="grp-chip">묶음 #' + esc(shipId) + ' · ' + g.orders.length + '장</span>' +
       '<span class="badge purple">검수 완료 · 발송 전</span>' +
       '<span class="track-pill' + (ship.tracking_no ? '' : ' none') + '">' + (ship.tracking_no ? esc(ship.tracking_no) : '송장 미입력') + '</span>' +
-      (ship.pair_mode === 'AUTO' ? '<span class="badge auto">수령인 자동 짝짓기</span>' : '') +
+      (ship.pair_mode === 'AUTO' ? '<span class="badge auto" title="정규화된 수령인 이름만으로 자동 짝짓기된 묶음입니다">수령인 이름 자동 짝짓기</span>' : '') +
       (blocked ? '<span class="badge err">취소 확인 대기 ' + pendingAll.length + '건</span><span class="dim small">취소 확인 후 발송처리</span>' : '') +
     '</div>' +
     '<div class="done-group-actions">' +
@@ -1612,6 +1651,38 @@ function doneRowHtml(ord, linkByOrder, pendingIds) {
   '</div>';
 }
 
+/* v2.8: 무송장 출고 완료된 묶음 카드 — 묶음이 풀리지 않고 그대로 남는다(송장 없음) */
+function doneManualGroupCardHtml(g) {
+  const o = state.done;
+  const ship = g.ship || {};
+  const shipId = ship.shipment_id;
+  const rows = g.orders.map((ord) => {
+    const items = o.items.filter((it) => it.order_id === ord.order_id && it.item_status !== 'CANCELED');
+    const itemChips = items.map((it) => '<span class="ready-item">' + thumbHtml(it.sku, 'sm') +
+      '<span>' + esc(itemName(it.sku) || it.product_name || it.sku) + ' <b class="mono">× ' + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)) + '</b></span></span>').join('');
+    return '<div class="done-group-order" data-done-order="' + esc(ord.order_id) + '">' +
+      '<div class="done-main">' +
+        '<div class="done-head"><span class="oid">' + esc(ord.order_id) + '</span>' + stageBadge(ord.stage) + carrierBadge(ord.carrier_kind, ord.carrier_name) +
+          '<span class="badge ok">무송장 출고 완료</span>' +
+          '<button class="btn small ghost" type="button" data-print-order="' + esc(ord.order_id) + '">주문서 재인쇄</button>' +
+        '</div>' +
+        '<div class="done-meta">' + esc(ord.receiver_name || '') + ' · ' + esc(ord.receiver_phone || '') + (ord.receiver_address ? ' · ' + esc(ord.receiver_address) : '') + ' · ' + esc(kstDateTime(ord.ordered_at)) +
+          (ord.closed_at ? ' · 출고 ' + esc(kstDateTime(ord.closed_at)) : '') + '</div>' +
+        '<div class="done-items">' + itemChips + '</div>' +
+      '</div></div>';
+  }).join('');
+  return '<div class="done-group packed-card manual-shipped" data-done-group="ship:' + esc(shipId) + '" data-done-group-id="' + esc(shipId) + '">' +
+    '<div class="done-group-head">' +
+      '<span class="grp-chip">묶음 #' + esc(shipId) + ' · ' + g.orders.length + '장</span>' +
+      '<span class="badge ok">무송장 출고 완료</span>' +
+      '<span class="track-pill none">송장 없음</span>' +
+      (ship.pair_mode === 'AUTO' ? '<span class="badge auto" title="정규화된 수령인 이름만으로 자동 짝짓기된 묶음입니다">수령인 이름 자동 짝짓기</span>' : '<span class="badge manual">수동 짝짓기</span>') +
+      (ship.manual_shipped_at ? '<span class="dim small">' + esc(kstDateTime(ship.manual_shipped_at)) + (ship.manual_shipped_by ? ' · ' + esc(String(ship.manual_shipped_by).split('(')[0]) : '') + '</span>' : '') +
+    '</div>' +
+    rows +
+  '</div>';
+}
+
 function renderDone() {
   const o = state.done;
   const counts = { PACKED: 0, SHIPPED: 0, CLOSED: 0, CANCELED: 0 };
@@ -1634,8 +1705,11 @@ function renderDone() {
   const wantStage = String(o.filter || 'all').toUpperCase();
   const matchSearch = (ord, ship) => !q || [ord.order_id, ord.receiver_name, ord.receiver_phone, ord.receiver_address, ship && ship.tracking_no].join(' ').toLowerCase().includes(q);
 
-  // 검수 완료(PACKED)는 묶음 카드로, 나머지(발송됨·마감·취소)는 개별 행으로
+  // 검수 완료(PACKED)·무송장 출고 완료(MANUAL_SHIPPED, 2장 이상)는 묶음 카드로, 나머지(발송됨·마감·취소)는 개별 행으로
+  const linkCountByShip = new Map();
+  o.links.forEach((l) => { if (o.shipments.has(l.shipment_id)) linkCountByShip.set(l.shipment_id, (linkCountByShip.get(l.shipment_id) || 0) + 1); });
   const byShip = new Map();
+  const byManualShip = new Map();
   const plain = [];
   o.orders.forEach((x) => {
     if (x.stage === 'PACKED' && (o.filter === 'all' || wantStage === 'PACKED')) {
@@ -1646,20 +1720,33 @@ function renderDone() {
         return;
       }
     }
+    // v2.8: 무송장 출고 완료된 묶음(2장 이상)은 풀지 않고 묶음 카드 그대로 표시
+    if (x.stage === 'SHIPPED' && (o.filter === 'all' || wantStage === 'SHIPPED')) {
+      const l = linkByOrder.get(x.order_id);
+      const ship = l ? o.shipments.get(l.shipment_id) : null;
+      if (l && ship && ship.status === 'MANUAL_SHIPPED' && (linkCountByShip.get(l.shipment_id) || 0) >= 2) {
+        const g = byManualShip.get(l.shipment_id) || { ship, orders: [], links: [] };
+        g.orders.push(x); g.links.push(l); byManualShip.set(l.shipment_id, g);
+        return;
+      }
+    }
     if (o.filter !== 'all' && x.stage !== wantStage) return;
     plain.push(x);
   });
-  let packedGroups = Array.from(byShip.values()).filter((g) => {
+  const groupSearchMatch = (g) => {
     if (!q) return true;
     const hay = [g.ship.tracking_no, ...g.orders.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address].join(' '))].join(' ').toLowerCase();
     return hay.includes(q);
-  });
+  };
+  let packedGroups = Array.from(byShip.values()).filter(groupSearchMatch);
   packedGroups.sort((a, b) => {
     const ap = (a.orders.some((x) => pendingIds.has(x.order_id)) || pendingShip.has(Number(a.ship.shipment_id))) ? 1 : 0;
     const bp = (b.orders.some((x) => pendingIds.has(x.order_id)) || pendingShip.has(Number(b.ship.shipment_id))) ? 1 : 0;
     if (ap !== bp) return bp - ap;
     return Math.max(...b.orders.map(doneActMs)) - Math.max(...a.orders.map(doneActMs));
   });
+  const manualGroups = Array.from(byManualShip.values()).filter(groupSearchMatch);
+  manualGroups.sort((a, b) => Math.max(...b.orders.map(doneActMs)) - Math.max(...a.orders.map(doneActMs)));
   const plainFiltered = plain.filter((x) => {
     const l = linkByOrder.get(x.order_id);
     const ship = l ? o.shipments.get(l.shipment_id) : null;
@@ -1671,14 +1758,16 @@ function renderDone() {
   });
 
   const wrap = $('#doneList');
-  const html = packedGroups.map((g) => donePackedCardHtml(g, pendingIds, pendingShip)).concat(plainFiltered.map((ord) => doneRowHtml(ord, linkByOrder, pendingIds)));
+  const html = packedGroups.map((g) => donePackedCardHtml(g, pendingIds, pendingShip))
+    .concat(manualGroups.map((g) => doneManualGroupCardHtml(g)))
+    .concat(plainFiltered.map((ord) => doneRowHtml(ord, linkByOrder, pendingIds)));
   if (!html.length) {
     wrap.innerHTML = '<div class="panel panel-pad dim">조건에 맞는 주문이 없습니다.</div>';
   } else {
     wrap.innerHTML = html.join('');
   }
-  const nOrders = packedGroups.reduce((a, g) => a + g.orders.length, 0) + plainFiltered.length;
-  $('#doneCount').textContent = '주문 ' + nOrders + '건' + (packedGroups.length ? ' · 발송 전 묶음 ' + packedGroups.length + '개' : '');
+  const nOrders = packedGroups.reduce((a, g) => a + g.orders.length, 0) + manualGroups.reduce((a, g) => a + g.orders.length, 0) + plainFiltered.length;
+  $('#doneCount').textContent = '주문 ' + nOrders + '건' + (packedGroups.length ? ' · 발송 전 묶음 ' + packedGroups.length + '개' : '') + (manualGroups.length ? ' · 무송장 출고 묶음 ' + manualGroups.length + '개' : '');
   // 스캔 검색 직후 자동 새로고침으로 다시 그려져도 3초 동안은 강조를 유지한다
   const hit = o.scanHit;
   if (hit && Date.now() - hit.at < 3000 && q === String(hit.q).toLowerCase()) highlightDoneSearch(hit.q);
@@ -1960,20 +2049,18 @@ function buildPrintSheetHtml(order, items) {
         '<div class="p-label">주 문 서 · FIXCON</div>' +
         '<div class="p-code">' + esc(order.order_id) + '</div>' +
         '<div class="p-time">주문 ' + esc(kstDateTimeFull(order.ordered_at)) + '</div>' +
-        '<div class="p-time" style="font-size:10pt">' + esc(CARRIER_KO[order.carrier_kind] || order.carrier_name || '') + ' · ' + (order.print_count ? (order.print_count + 1) + '번째 출력' : '최초 출력') + '</div>' +
       '</div>' +
     '</div>' +
     '<div class="print-info">' +
       '<div class="pi-row"><span class="pi-key">수령인</span><span class="pi-val"><b>' + esc(order.receiver_name || '') + '</b></span></div>' +
       '<div class="pi-row"><span class="pi-key">연락처</span><span class="pi-val">' + esc(order.receiver_phone || '') + '</span></div>' +
       '<div class="pi-row full"><span class="pi-key">주소</span><span class="pi-val">' + esc((order.receiver_zip ? '[' + order.receiver_zip + '] ' : '') + (order.receiver_address || '')) + '</span></div>' +
-      '<div class="pi-row"><span class="pi-key">배송방식</span><span class="pi-val">' + esc(CARRIER_KO[order.carrier_kind] || order.carrier_name || '') + '</span></div>' +
+      '<div class="pi-row"><span class="pi-key">배송방식</span><span class="pi-val">' + esc(carrierLabel(order.carrier_kind, order.carrier_name)) + '</span></div>' +
       '<div class="pi-row"><span class="pi-key">품목 수</span><span class="pi-val">' + active.length + '종 / ' + fmtNum(active.reduce((a, it) => a + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)), 0)) + '개</span></div>' +
     '</div>' +
     '<div class="print-memo">배송메모: ' + esc(order.shipping_memo || '없음') + '</div>' +
     '<table class="print-items"><thead><tr><th style="width:8mm">NO</th><th style="width:20mm">사진</th><th>품목 · 옵션</th><th style="width:18mm;text-align:right">수량</th></tr></thead>' +
       '<tbody>' + (rows || '<tr><td colspan="4">품목이 없습니다</td></tr>') + '</tbody></table>' +
-    '<div class="print-foot"><span>픽스콘 출고센터</span><span>인쇄 ' + esc(kstDateTimeFull(new Date().toISOString())) + '</span></div>' +
   '</div>';
 }
 
@@ -4250,11 +4337,13 @@ function bindStaticEvents() {
     const gt = e.target.closest('[data-group-track]');
     const un = e.target.closest('[data-unpair]');
     const ms = e.target.closest('[data-manual-ship]');
+    const mg = e.target.closest('[data-manual-ship-group]');
     const gc = e.target.closest('[data-group-clear]');
     if (pr) printOrderSheet(pr.dataset.printOrder);
     else if (ot) openOrderTracking(ot.dataset.orderTrack);
     else if (gt) openTrackingModal(Number(gt.dataset.groupTrack));
     else if (un) actUnpair(Number(un.dataset.unpair));
+    else if (mg) actManualShipGroup(Number(mg.dataset.manualShipGroup));
     else if (ms) actManualShip(ms.dataset.manualShip);
     else if (gc) actClearTracking(Number(gc.dataset.groupClear));
   });

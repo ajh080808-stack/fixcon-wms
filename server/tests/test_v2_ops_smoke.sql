@@ -34,23 +34,25 @@ BEGIN
     RAISE EXCEPTION 'legacy canceled orders were not backfilled cancel_kind=FULL';
   END IF;
 
-  -- 1) 정규화·수령인 키
+  -- 1) 정규화·수령인 키 (v2.8: 정규화 수령인 이름만 — 배송방법·연락처·주소 무관)
   v_key := public.fc_recipient_pair_key('양평-이지씨엔에스(김용훈)', '010-3036-8186', '경기 양평군 양평읍 중앙로167번길 31-2 이지씨엔에스');
   v_key2 := public.fc_recipient_pair_key('양평 이지씨엔에스 (김용훈)', '01030368186', '경기양평군 양평읍 중앙로167번길 31-2 이지씨엔에스');
   IF v_key IS NULL OR v_key <> v_key2 THEN
     RAISE EXCEPTION 'pair key normalize mismatch: % <> %', v_key, v_key2;
   END IF;
-  IF public.fc_recipient_pair_key('양평-이지씨엔에스(김용훈)', '01030368186', '서울 강남구 다른길 1') = v_key THEN
-    RAISE EXCEPTION 'different address must not share pair key';
+  -- v2.8: 연락처·주소가 달라도 정규화 수령인 이름이 같으면 같은 키
+  IF public.fc_recipient_pair_key('양평-이지씨엔에스(김용훈)', '01030368186', '서울 강남구 다른길 1') <> v_key THEN
+    RAISE EXCEPTION 'same name with different address must share pair key (v2.8 name-only)';
+  END IF;
+  IF public.fc_recipient_pair_key('양평-이지씨엔에스(김용훈)', '', '') <> v_key THEN
+    RAISE EXCEPTION 'same name without phone/address must share pair key (v2.8 name-only)';
   END IF;
   IF public.fc_recipient_pair_key('다른수령인', '01030368186', '경기 양평군 양평읍 중앙로167번길 31-2 이지씨엔에스') = v_key THEN
     RAISE EXCEPTION 'different receiver name must not share pair key';
   END IF;
-  IF public.fc_recipient_pair_key('양평-이지씨엔에스(김용훈)', '', '경기 양평군 양평읍 중앙로167번길 31-2') IS NOT NULL THEN
-    RAISE EXCEPTION 'missing phone must not produce a key';
-  END IF;
-  IF public.fc_recipient_pair_key('양평-이지씨엔에스(김용훈)', '01030368186', '  ') IS NOT NULL THEN
-    RAISE EXCEPTION 'missing address must not produce a key';
+  IF public.fc_recipient_pair_key('  ', '01030368186', '경기 양평군 양평읍 중앙로167번길 31-2') IS NOT NULL
+     OR public.fc_recipient_pair_key('', '', '') IS NOT NULL THEN
+    RAISE EXCEPTION 'empty receiver name must not produce a key';
   END IF;
   RAISE NOTICE 'pair key ok: %', v_key;
 
@@ -61,7 +63,7 @@ BEGIN
   IF NOT has_function_privilege('authenticated', 'public.fc_manual_pick_order(text)', 'execute') THEN
     RAISE EXCEPTION 'authenticated lacks fc_manual_pick_order';
   END IF;
-  IF NOT has_function_privilege('authenticated', 'public.fc_cancel_ack(text)', 'execute') THEN
+  IF NOT has_function_privilege('authenticated', 'public.fc_cancel_ack(text,text)', 'execute') THEN
     RAISE EXCEPTION 'authenticated lacks fc_cancel_ack';
   END IF;
   IF has_function_privilege('authenticated', 'public.fc_auto_pair_order(text)', 'execute') THEN

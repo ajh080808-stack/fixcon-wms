@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261223a" />
+<link rel="stylesheet" href="assets/styles.css?v=20261223b" />
 </head>
 <body class="auth-locked">
 
@@ -93,7 +93,7 @@
           placeholder="주문서 바코드(주문번호)를 스캔하거나, 피킹 중이면 물건 바코드를 스캔하세요" aria-label="주문서·물건 스캔" />
         <button class="btn primary" id="btnPickScanGo" type="button">확인</button>
       </div>
-      <div class="scan-hint" id="pickScanHint">주문서 QR/바코드를 찍으면 피킹 화면이 열립니다. 피킹 화면에서 물건 바코드(고유번호 또는 품목코드)를 찍으면 수량이 채워지고, 다 채우면 자동으로 [발송 대기]로 넘어갑니다. <b>이제 입력칸을 클릭하지 않아도 바로 찍으면 됩니다</b>(상단 “스캔 대기 중” 표시).</div>
+      <div class="scan-hint" id="pickScanHint">주문서 QR/바코드를 찍으면 피킹 화면이 열립니다. 피킹 화면에서 물건 바코드(고유번호 또는 품목코드)를 찍으면 수량이 채워지고, 다 채우면 피킹 완료 — 모달만 닫히고 [신규·피킹] 탭에 그대로 남아 바로 다음 주문서 바코드를 찍을 수 있습니다. <b>이제 입력칸을 클릭하지 않아도 바로 찍으면 됩니다</b>(상단 “스캔 대기 중” 표시).</div>
     </div>
 
     <div id="pickCancelBanner" class="cancel-banner" hidden></div>
@@ -132,7 +132,7 @@
           placeholder="송장번호를 스캔하세요 (2차 검수) — 이어서 주문서 바코드를 찍습니다" aria-label="송장·주문서 스캔" />
         <button class="btn primary" id="btnVerifyScanGo" type="button">확인</button>
       </div>
-      <div class="scan-hint" id="verifyScanHint">발송 대기 주문서를 체크박스로 골라 [짝짓기]·[송장 입력]을 한 뒤, 상단에 송장번호를 찍고 이어서 각 주문서의 주문서 바코드를 차례대로 찍으면 2차 최종 검수 완료됩니다. 같은 수령인(이름·연락처·주소) 주문서는 자동으로 한 묶음으로 짝지어집니다.</div>
+      <div class="scan-hint" id="verifyScanHint">발송 대기 주문서를 체크박스로 골라 [짝짓기]·[송장 입력]을 한 뒤, 상단에 송장번호를 찍고 이어서 각 주문서의 주문서 바코드를 차례대로 찍으면 2차 최종 검수 완료됩니다. 정규화된 수령인 이름이 같은 주문서는(배송방법·연락처·주소와 무관) 자동으로 한 묶음이 됩니다.</div>
     </div>
 
     <div id="readyCancelBanner" class="cancel-banner" hidden></div>
@@ -156,7 +156,7 @@
       <span class="bulk-info" id="readySelInfo">선택 0장</span>
       <button class="btn small primary" id="btnPairSelected" type="button" disabled>선택 주문서 짝짓기</button>
       <button class="btn small" id="btnUnpairSelected" type="button" disabled>짝짓기 해제</button>
-      <span class="dim small">주문서를 2장 이상 고르면 같은 송장 묶음으로 짝지을 수 있습니다. 같은 수령인(이름·연락처·주소) 주문서는 자동으로 묶이고, [짝짓기 해제]한 주문서는 다시 자동으로 묶이지 않습니다.</span>
+      <span class="dim small">주문서를 2장 이상 고르면 같은 송장 묶음으로 짝지을 수 있습니다. 수령인 이름이 같은 주문서는(배송방법·연락처·주소 무관) 자동으로 묶이고, [짝짓기 해제]한 주문서는 다시 자동으로 묶이지 않습니다. [무송장 출고 완료]는 모든 배송방법에서 쓸 수 있습니다.</span>
     </div>
 
     <div class="toolbar wrap">
@@ -580,6 +580,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261223a"></script>
+<script type="module" src="assets/app.js?v=20261223b"></script>
 </body>
 </html>
