@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261224g" />
+<link rel="stylesheet" href="assets/styles.css?v=20261224h" />
 </head>
 <body class="auth-locked">
 
@@ -115,7 +115,7 @@
 
     <div class="toolbar wrap">
       <div class="toolbar-left">
-        <input id="pickSearch" class="input" type="search" placeholder="주문번호 · 수령인 · 연락처 · 주소 검색" aria-label="주문서 검색" />
+        <input id="pickSearch" class="input" type="search" placeholder="주문번호 · 번호(#1) · 수령인 · 연락처 · 주소 검색" aria-label="주문서 검색" />
         <div class="ol-chips" id="pickChips" role="tablist"></div>
       </div>
       <div class="toolbar-right">
@@ -178,6 +178,11 @@
   <!-- ======================= 3. 발송 대기 ======================= -->
   <section class="view" id="view-ready" hidden aria-label="발송 대기">
     <div id="readyCancelBanner" class="cancel-banner" hidden></div>
+    <div class="cycle-bar" id="readyCycleBar">
+      <span class="cycle-chip" id="readyCycleChip">현재 회차 -</span>
+      <span class="cycle-chip-sub" id="readyCycleNext"></span>
+      <button class="btn small cycle-close-btn" id="btnReadyCycleClose" type="button" data-cycle-close="1" title="지금 회차를 마감하고 다음 주문부터 1번으로 다시 시작합니다 (기존 주문서 번호는 그대로)">회차 마감 (다음 1번부터)</button>
+    </div>
 
     <div class="kpi-row">
       <div class="kpi-set" id="readyKpi">
@@ -215,6 +220,11 @@
   <!-- ======================= 4. 완료·발송내역 ======================= -->
   <section class="view" id="view-done" hidden aria-label="완료·발송내역">
     <div id="doneCancelBanner" class="cancel-banner" hidden></div>
+    <div class="cycle-bar" id="doneCycleBar">
+      <span class="cycle-chip" id="doneCycleChip">현재 회차 -</span>
+      <span class="cycle-chip-sub" id="doneCycleNext"></span>
+      <button class="btn small cycle-close-btn" id="btnDoneCycleClose" type="button" data-cycle-close="1" title="지금 회차를 마감하고 다음 주문부터 1번으로 다시 시작합니다 (기존 주문서 번호는 그대로)">회차 마감 (다음 1번부터)</button>
+    </div>
     <div class="kpi-row">
       <div class="kpi-set" id="doneKpi">
         <button class="kpi" type="button" data-done-filter="shipped"><b id="kpiDoneShipped">0</b><span>발송됨</span></button>
@@ -700,6 +710,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261224g"></script>
+<script type="module" src="assets/app.js?v=20261224h"></script>
 </body>
 </html>

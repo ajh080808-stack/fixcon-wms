@@ -47,9 +47,9 @@ assert.ok(html.includes('오류 싸이렌 테스트'), 'siren test button label'
 assert.ok(app.includes("#btnTestSiren"), 'siren test button binding in app.js');
 
 // v2.10.4 버전 · 캐시 버스팅 (v2.9.10 싸이렌·검수 패널 유지)
-assert.ok(cfg.includes("version: '2.10.4'"), 'config version 2.10.4');
-assert.ok(html.includes('assets/app.js?v=20261224g'), 'app.js cache busting 20261224f');
-assert.ok(html.includes('assets/styles.css?v=20261224g'), 'styles.css cache busting 20261224f');
+assert.ok(cfg.includes("version: '2.10.5'"), 'config version 2.10.5');
+assert.ok(html.includes('assets/app.js?v=20261224h'), 'app.js cache busting 20261224h');
+assert.ok(html.includes('assets/styles.css?v=20261224h'), 'styles.css cache busting 20261224h');
 assert.ok(html.includes('약 0.7초'), 'settings siren description updated to ~0.7s');
 
 console.log('siren-test OK');

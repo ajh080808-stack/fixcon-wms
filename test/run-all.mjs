@@ -14,6 +14,7 @@ import './search-test.mjs';
 import './carrier-test.mjs';
 import './phone-test.mjs';
 import './printsheet-test.mjs';
+import './orderseq-test.mjs';
 import './siren-test.mjs';
 import './verify-panel-test.mjs';
 import './dispatch-async-test.mjs';

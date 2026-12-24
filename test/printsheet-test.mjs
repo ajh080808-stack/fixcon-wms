@@ -128,4 +128,37 @@ assert.match(css, /\.print-oid \.p-code \{[^}]*font-size: 16pt;/);
 assert.match(css, /\.print-oid \.p-label \{ font-size: 8pt;/);
 assert.match(css, /\.print-oid \.p-time \{[^}]*font-size: 9pt;/);
 
+// ⑦ v2.10.5: 주문서 오른쪽 위 초대형 출고 번호 — 숫자 + '추가주문' 검정 반전 배지, 번호 없는 옛 주문은 영역 없음
+const htmlSeq1 = buildPrintSheetHtml({ ...order, seq_no: 1, seq_is_addon: false, seq_addon_idx: 1, seq_cycle_id: 1 }, items, H);
+assert.match(htmlSeq1, /<div class="print-seq" data-print-seq="1"><div class="p-seq-no">1<\/div><\/div>/, '1번: 숫자 블록만');
+assert.ok(!htmlSeq1.includes('p-seq-tag'), '원 주문은 추가주문 태그 없음');
+assert.ok(htmlSeq1.indexOf('class="print-oid"') < htmlSeq1.indexOf('class="print-seq"'), '.print-seq 는 .print-oid 뒤(오른쪽)');
+assert.ok(htmlSeq1.indexOf('class="print-seq"') < htmlSeq1.indexOf('class="print-info"'), '.print-seq 는 .print-top 안(.print-info 앞)');
+assert.equal((htmlSeq1.match(/class="print-top"/g) || []).length, 1);
+// .print-top 안에 print-qr · print-oid · print-seq 세 블록 순서
+const topHtml = htmlSeq1.match(/<div class="print-top">([\s\S]*?)<div class="print-info">/)[1];
+assert.ok(topHtml.indexOf('print-qr') < topHtml.indexOf('print-oid') && topHtml.indexOf('print-oid') < topHtml.indexOf('print-seq'));
+
+const htmlAddon = buildPrintSheetHtml({ ...order, seq_no: 1, seq_is_addon: true, seq_addon_idx: 2, seq_cycle_id: 1 }, items, H);
+assert.match(htmlAddon, /<div class="print-seq" data-print-seq="1"><div class="p-seq-no">1<\/div><div class="p-seq-tag">추가주문<\/div><\/div>/, '추가주문: 1 + 추가주문');
+
+const htmlAddon3 = buildPrintSheetHtml({ ...order, seq_no: 125, seq_is_addon: true, seq_addon_idx: 3 }, items, H);
+assert.match(htmlAddon3, /<div class="print-seq" data-print-seq="125"><div class="p-seq-no">125<\/div><div class="p-seq-tag">추가주문 3차<\/div><\/div>/, '125 추가주문 3차');
+
+const htmlSeq12 = buildPrintSheetHtml({ ...order, seq_no: 12, seq_is_addon: false }, items, H);
+assert.match(htmlSeq12, /<div class="p-seq-no">12<\/div>/);
+
+// 번호 없는 옛 주문(seq_no null · 미지정) → .print-seq 영역을 렌더하지 않는다
+assert.ok(!html.includes('print-seq'), '번호 없는 주문은 print-seq 없음');
+assert.ok(!html.includes('p-seq-no'));
+assert.ok(!buildPrintSheetHtml({ ...order, seq_no: null }, items, H).includes('print-seq'));
+
+// CSS: 초대형 번호(52~56pt · 900 · line-height .92 · tabular-nums · 2.5px 검정 테두리 · radius 3mm · min-width 28mm · padding 1.5mm 3mm)
+assert.match(css, /\.print-seq \.p-seq-no \{[^}]*font-size: 54pt;[^}]*font-weight: 900;[^}]*line-height: 0\.92;[^}]*font-variant-numeric: tabular-nums;[^}]*border: 2\.5px solid #000;[^}]*border-radius: 3mm;[^}]*min-width: 28mm;[^}]*padding: 1\.5mm 3mm;/, 'p-seq-no 초대형 스타일');
+assert.match(css, /\.print-seq \.p-seq-no \{[^}]*white-space: nowrap;/, '2·3자리 번호 줄바꿈 없음');
+assert.match(css, /\.print-seq \{[^}]*flex: 0 0 auto;[^}]*margin-left: auto;/, '오른쪽 끝 고정');
+assert.match(css, /\.print-seq \.p-seq-tag \{[^}]*background: #000;[^}]*color: #fff;[^}]*font-weight: 900;[^}]*font-size: 10pt;[^}]*padding: 1mm 2\.5mm;/, '추가주문 검정 반전 배지');
+const seqPt = Number((css.match(/\.print-seq \.p-seq-no \{[^}]*font-size: (\d+)pt;/) || [])[1] || 0);
+assert.ok(seqPt >= 52 && seqPt <= 56, 'p-seq-no 글자 크기 52~56pt (' + seqPt + 'pt)');
+
 console.log('printsheet-test passed');

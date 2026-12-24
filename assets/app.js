@@ -28,6 +28,7 @@ import {
 } from './lib/bulklabel.js';
 import { listPrefixOptions, matchesNamePrefix } from './lib/nameprefix.js';
 import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
+import { formatSeqBadge, formatGroupSeqBadge, isAddonOrder, orderSeqNo, seqSearchMatch } from './lib/orderseq.js';
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
 import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
@@ -253,8 +254,8 @@ const state = {
   inboundSubtab: 'in',
   pick: { orders: [], items: [], cancels: [], filter: 'all', search: '', loaded: false, ctx: null },
   pack: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), cancels: [], filter: 'all', search: '', verify: null, movedCount: 0, reopenedSeen: null, reopenedBaseline: false },
-  ready: { orders: [], items: [], links: [], shipments: new Map(), cancels: [], filter: 'all', search: '', selected: new Set(), handoff: {} },
-  done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [] },
+  ready: { orders: [], items: [], links: [], shipments: new Map(), cancels: [], filter: 'all', search: '', selected: new Set(), handoff: {}, cycle: null },
+  done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [], cycle: null },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false },
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
@@ -310,6 +311,17 @@ const STAGE_KO = { NEW: '신규', PICKING: '피킹 중', PICKED: '상품 포장'
 const STAGE_CLS = { NEW: 'blue', PICKING: 'blue', PICKED: 'warn', PACKED: 'purple', READY_NO_TRACKING: 'ok', SHIPPED: 'ok', CLOSED: 'gray', CANCELED: 'err' };
 function stageBadge(stage) {
   return '<span class="badge ' + (STAGE_CLS[stage] || 'gray') + '">' + esc(STAGE_KO[stage] || stage || '') + '</span>';
+}
+/* v2.10.5 (DB 014): 출고 회차 주문서 번호 배지 — '#1' / '#1 추가'(검은 반전). 번호 없는 옛 주문은 그리지 않는다. */
+function seqBadgeHtml(order) {
+  const text = formatSeqBadge(order);
+  if (!text) return '';
+  return '<span class="seq-badge' + (isAddonOrder(order) ? ' is-addon' : '') + '" data-seq-badge="' + esc(orderSeqNo(order)) + '" title="주문서 번호 ' + esc(text) + ' · 출고 회차 #' + esc(order.seq_cycle_id || '') + '">' + esc(text) + '</span>';
+}
+function groupSeqBadgeHtml(orders) {
+  const g = formatGroupSeqBadge(orders);
+  if (!g) return '';
+  return '<span class="seq-badge group' + (g.hasAddon ? ' is-addon' : '') + '" data-group-seq-badge="' + esc(g.seqNos.join(',')) + '" title="이 묶음의 주문서 번호">' + esc(g.text) + '</span>';
 }
 function closeReasonKo(r) {
   if (!r) return '';
@@ -1075,7 +1087,7 @@ function renderPick() {
     return true;
   });
   if (q) {
-    list = list.filter((o) => [o.order_id, o.receiver_name, o.receiver_phone, o.receiver_address, o.shipping_memo].join(' ').toLowerCase().includes(q));
+    list = list.filter((o) => [o.order_id, o.receiver_name, o.receiver_phone, o.receiver_address, o.shipping_memo].join(' ').toLowerCase().includes(q) || seqSearchMatch(o, q));
   }
   // 취소 확인 대기 부분취소 → 미출력 신규 → 최신 주문
   const cancelPending = (o) => isCancelPending(o);
@@ -1104,6 +1116,7 @@ function pickCardHtml(o) {
   const hold = String(o.cafe24_status || '').toUpperCase() === 'N22';
   return '<div class="order-card' + cls + '" data-order-card="' + esc(o.order_id) + '">' +
     '<div class="order-head"><span class="order-oid">' + esc(o.order_id) + '</span>' +
+      seqBadgeHtml(o) +
       (isNew ? '<span class="badge new">신규 · 미출력</span>' : '<span class="badge printed">인쇄됨</span>') +
       (o.stage === 'PICKING' ? '<span class="badge blue">피킹 중</span>' : '') +
       (cancelWait ? '<span class="badge err">' + esc(cancelKindBadge(o.cancel_kind)) + '</span>' : '') +
@@ -1540,7 +1553,8 @@ function renderPack() {
   const q = (o.search || '').trim().toLowerCase();
   const shipMatch = (ship, ordList) => {
     if (!q) return true;
-    const hay = [ship && ship.tracking_no, ship && ship.recipient_name, ...ordList.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address].join(' '))].join(' ').toLowerCase();
+    if (ordList.some((x) => seqSearchMatch(x, q))) return true; // v2.10.5: 번호 검색(#1 · 1 추가)
+    const hay = [ship && ship.tracking_no, ship && ship.recipient_name, ...ordList.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address, formatSeqBadge(x)].join(' '))].join(' ').toLowerCase();
     return hay.includes(q);
   };
   let cards = [];
@@ -1584,6 +1598,7 @@ function packOrderRowHtml(ord, links, ship, hideNoTrack) {
     '<div class="ready-order-main">' +
       '<div class="ready-order-head">' +
         '<span class="oid">' + esc(ord.order_id) + '</span>' +
+        seqBadgeHtml(ord) +
         carrierBadge(ord.carrier_kind, ord.carrier_name) +
         '<span class="dim small">' + esc(kstDateTime(ord.ordered_at)) + '</span>' +
         (ord.cancel_kind && !ord.cancel_ack_at ? '<span class="badge err">' + esc(cancelKindBadge(ord.cancel_kind)) + '</span>' : '') +
@@ -1630,6 +1645,7 @@ function packCardHtml(c) {
     reopenedBanner +
     '<div class="ready-group-head">' +
       '<span class="grp-chip">묶음 #' + esc(ship.shipment_id) + ' · ' + total + '장</span>' +
+      groupSeqBadgeHtml(c.orders) +
       pairBadge +
       '<span class="track-pill' + (ship.tracking_no ? '' : ' none') + '">' + (ship.tracking_no ? esc(ship.tracking_no) : '송장 미입력') + '</span>' +
       st +
@@ -1960,7 +1976,69 @@ async function loadReady() {
     if (state.ready.handoff && state.ready.handoff[sid]) nextHandoff[sid] = state.ready.handoff[sid];
   });
   state.ready.handoff = nextHandoff;
+  state.ready.cycle = await fetchActiveCycle(); // v2.10.5: 현재 출고 회차(칩 · 회차 마감 버튼)
   renderReady();
+}
+
+/* v2.10.5: 현재 활성 출고 회차(fc_order_cycles.closed_at is null) — 비어 있으면 null */
+async function fetchActiveCycle() {
+  try {
+    const { data, error } = await sb.from('fc_order_cycles')
+      .select('cycle_id,started_at,next_seq,closed_at')
+      .is('closed_at', null).order('cycle_id', { ascending: false }).limit(1);
+    if (error) throw error;
+    return (data && data[0]) || null;
+  } catch (e) { return null; }
+}
+
+/* v2.10.5: [출시 대기]·[완료·발송내역] 상단 칩 '현재 회차 #N' + 다음 번호 */
+function renderCycleBar(tab) {
+  const c = (state[tab] && state[tab].cycle) || null;
+  const chip = $('#' + tab + 'CycleChip');
+  const next = $('#' + tab + 'CycleNext');
+  const btn = $('#' + (tab === 'ready' ? 'btnReadyCycleClose' : 'btnDoneCycleClose'));
+  if (chip) chip.textContent = c ? ('현재 회차 #' + c.cycle_id) : '현재 회차 -';
+  if (next) next.textContent = c ? ('다음 번호 #' + (c.next_seq || 1)) : '';
+  if (btn) {
+    btn.disabled = !c;
+    btn.title = c ? ('지금 회차 #' + c.cycle_id + ' 를 마감하고 다음 주문부터 1번으로 다시 시작합니다 (기존 주문서 번호는 그대로)') : '활성 회차가 없습니다';
+  }
+}
+
+/* v2.10.5: [회차 마감 (다음 1번부터)] — 상단 칩 오른쪽 버튼 → 확인 모달 1회 → fc_close_order_cycle RPC */
+function openCycleCloseModal() {
+  const c = (state.ready && state.ready.cycle) || (state.done && state.done.cycle) || null;
+  const body = '<div class="cycle-close-body">' +
+    '<p class="cycle-close-lead">지금 회차' + (c ? ' <b>#' + esc(c.cycle_id) + '</b>' : '') + '를 마감하고 <b>새 회차</b>를 시작합니다.</p>' +
+    '<p>이미 발급된 주문서 번호는 <b>그대로 남습니다</b>(인쇄된 주문서 보호).<br />다음에 들어오는 주문부터 <b>1번</b>으로 다시 시작합니다.</p>' +
+    '<p class="dim small">지금 열려 있는 주문이 남아 있어도 번호는 바뀌지 않습니다. 보통은 발송 마감이 끝나면 자동으로 마감되니, 필요할 때만 눌러 주세요.</p>' +
+    '</div>';
+  const ctl = showModal({
+    title: '회차 마감 — 다음 1번부터',
+    sub: c ? ('현재 회차 #' + c.cycle_id + ' · 다음 번호 #' + (c.next_seq || 1)) : '',
+    bodyHtml: body, narrow: true,
+    footHtml: '<button class="btn primary" type="button" id="cycleCloseConfirmBtn">회차 마감</button>' +
+              '<button class="btn ghost" type="button" id="cycleCloseCancelBtn">취소</button>'
+  });
+  const cancelBtn = $('#cycleCloseCancelBtn', ctl.modal);
+  if (cancelBtn) cancelBtn.addEventListener('click', ctl.close);
+  const okBtn = $('#cycleCloseConfirmBtn', ctl.modal);
+  okBtn.addEventListener('click', async () => {
+    okBtn.disabled = true; okBtn.textContent = '마감 중…';
+    try {
+      const res = await rpc('fc_close_order_cycle', {});
+      ctl.close();
+      playOk();
+      toast('회차 마감 완료! 다음 주문부터 1번으로 시작합니다' + (res && res.new_cycle_id ? ' (새 회차 #' + res.new_cycle_id + ')' : ''), 'ok', 4600);
+      if (state.view === 'ready') await loadReady();
+      else if (state.view === 'done') await loadDone();
+      else await reloadActiveTab();
+    } catch (err) {
+      playErr();
+      okBtn.disabled = false; okBtn.textContent = '회차 마감';
+      toast(err.message || '회차를 마감하지 못했습니다', 'err', 4200);
+    }
+  });
 }
 
 function readyGroupData() {
@@ -1997,8 +2075,9 @@ function renderReady() {
   const q = (o.search || '').trim().toLowerCase();
   const matchGroup = (g) => {
     if (!q) return true;
+    if (g.orders.some((x) => seqSearchMatch(x, q))) return true; // v2.10.5: 번호 검색(#1 · 1 추가)
     const sh = g.ship || {};
-    const hay = [sh.shipment_id, sh.tracking_no, ...g.orders.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address].join(' '))].join(' ').toLowerCase();
+    const hay = [sh.shipment_id, sh.tracking_no, ...g.orders.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address, formatSeqBadge(x)].join(' '))].join(' ').toLowerCase();
     return hay.includes(q);
   };
   let cards = groups.filter((g) => {
@@ -2027,6 +2106,7 @@ function renderReady() {
   }
   const orderCount = groups.reduce((a, g) => a + g.orders.length, 0);
   $('#readyCount').textContent = '묶음 ' + groups.length + '개 · 주문 ' + orderCount + '장 · 송장 대기 ' + tracked.length + ' · 무송장 대기 ' + noTrack.length;
+  renderCycleBar('ready');
   updateReadyBulkBar();
 }
 
@@ -2046,6 +2126,7 @@ function readyOrderRowHtml(ord, links, ship) {
     '<div class="ready-order-main">' +
       '<div class="ready-order-head">' +
         '<span class="oid">' + esc(ord.order_id) + '</span>' +
+        seqBadgeHtml(ord) +
         carrierBadge(ord.carrier_kind, ord.carrier_name) +
         '<span class="dim small">' + esc(kstDateTime(ord.ordered_at)) + '</span>' +
         (ord.cancel_kind && !ord.cancel_ack_at ? '<span class="badge err">' + esc(cancelKindBadge(ord.cancel_kind)) + '</span>' : '') +
@@ -2108,6 +2189,7 @@ function readyCardHtml(g) {
   return '<div class="ready-group ' + cls + (isNoTrack ? ' no-tracking' : ' tracked') + (sel ? ' sel' : '') + '" data-ready-group="ship:' + esc(sid) + '" data-ready-kind="' + (isNoTrack ? 'no_tracking' : 'tracked') + '">' +
     '<div class="ready-group-head">' +
       '<span class="grp-chip">묶음 #' + esc(sid) + ' · ' + total + '장</span>' +
+      groupSeqBadgeHtml(g.orders) +
       pairBadge + stateBadge +
       '<span class="track-pill' + (ship.tracking_no ? '' : ' none') + '">' + (isNoTrack ? '송장 없음' : (ship.tracking_no ? esc(ship.tracking_no) : '송장 미입력')) + '</span>' +
       '<div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">' + actions.join('') + '</div>' +
@@ -2511,6 +2593,7 @@ async function loadDone() {
   state.done.links = links;
   state.done.shipments = new Map(ships.map((s) => [s.shipment_id, s]));
   state.done.cancels = doneCancels;
+  state.done.cycle = await fetchActiveCycle(); // v2.10.5: 현재 출고 회차(칩 · 회차 마감 버튼)
   renderDone();
 }
 
@@ -2528,7 +2611,7 @@ function doneRowHtml(ord, linkByOrder, pendingIds) {
   const pending = pendingIds.has(ord.order_id);
   return '<div class="done-row" data-done-order="' + esc(ord.order_id) + '">' +
     '<div class="done-main">' +
-      '<div class="done-head"><span class="oid">' + esc(ord.order_id) + '</span>' + stageBadge(ord.stage) + carrierBadge(ord.carrier_kind, ord.carrier_name) +
+      '<div class="done-head"><span class="oid">' + esc(ord.order_id) + '</span>' + stageBadge(ord.stage) + seqBadgeHtml(ord) + carrierBadge(ord.carrier_kind, ord.carrier_name) +
         (ship && ship.tracking_no ? '<span class="track-pill">' + esc(ship.tracking_no) + '</span>' : '') +
         handoffBadgeHtml(ship) +
         (pending ? '<span class="badge err">' + esc(cancelKindBadge(ord.cancel_kind)) + '</span>' : '') +
@@ -2561,7 +2644,7 @@ function doneManualGroupCardHtml(g) {
       '<span>' + esc(itemName(it.sku) || it.product_name || it.sku) + ' <b class="mono">× ' + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)) + '</b></span></span>').join('');
     return '<div class="done-group-order" data-done-order="' + esc(ord.order_id) + '">' +
       '<div class="done-main">' +
-        '<div class="done-head"><span class="oid">' + esc(ord.order_id) + '</span>' + stageBadge(ord.stage) + carrierBadge(ord.carrier_kind, ord.carrier_name) +
+        '<div class="done-head"><span class="oid">' + esc(ord.order_id) + '</span>' + stageBadge(ord.stage) + seqBadgeHtml(ord) + carrierBadge(ord.carrier_kind, ord.carrier_name) +
           '<span class="badge ok">무송장 출고 완료</span>' +
           '<button class="btn small ghost" type="button" data-print-order="' + esc(ord.order_id) + '">주문서 재인쇄</button>' +
         '</div>' +
@@ -2573,6 +2656,7 @@ function doneManualGroupCardHtml(g) {
   return '<div class="done-group packed-card manual-shipped" data-done-group="ship:' + esc(shipId) + '" data-done-group-id="' + esc(shipId) + '">' +
     '<div class="done-group-head">' +
       '<span class="grp-chip">묶음 #' + esc(shipId) + ' · ' + g.orders.length + '장</span>' +
+      groupSeqBadgeHtml(g.orders) +
       handoffBadgeHtml(ship) +
       '<span class="track-pill none">송장 없음</span>' +
       (ship.pair_mode === 'AUTO' ? '<span class="badge auto" title="정규화된 수령인 이름만으로 자동 짝짓기된 묶음입니다">수령인 이름 자동 짝짓기</span>' : '<span class="badge manual">수동 짝짓기</span>') +
@@ -2600,7 +2684,7 @@ function renderDone() {
   const linkByOrder = new Map(o.links.map((l) => [l.order_id, l]));
   const pendingIds = new Set((o.cancels || []).map((c) => c.order_id));
   const wantStage = String(o.filter || 'all').toUpperCase();
-  const matchSearch = (ord, ship) => !q || [ord.order_id, ord.receiver_name, ord.receiver_phone, ord.receiver_address, ship && ship.tracking_no].join(' ').toLowerCase().includes(q);
+  const matchSearch = (ord, ship) => !q || [ord.order_id, ord.receiver_name, ord.receiver_phone, ord.receiver_address, ship && ship.tracking_no, formatSeqBadge(ord)].join(' ').toLowerCase().includes(q) || seqSearchMatch(ord, q);
 
   // 무송장 출고 완료(MANUAL_SHIPPED, 2장 이상)는 묶음 카드로, 나머지(발송됨·마감·취소)는 개별 행으로
   const linkCountByShip = new Map();
@@ -2622,7 +2706,8 @@ function renderDone() {
   });
   const groupSearchMatch = (g) => {
     if (!q) return true;
-    const hay = [g.ship.tracking_no, g.ship.handoff_method, ...g.orders.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address].join(' '))].join(' ').toLowerCase();
+    if (g.orders.some((x) => seqSearchMatch(x, q))) return true; // v2.10.5: 번호 검색
+    const hay = [g.ship.tracking_no, g.ship.handoff_method, ...g.orders.map((x) => [x.order_id, x.receiver_name, x.receiver_phone, x.receiver_address, formatSeqBadge(x)].join(' '))].join(' ').toLowerCase();
     return hay.includes(q);
   };
   const manualGroups = Array.from(byManualShip.values()).filter(groupSearchMatch);
@@ -2647,6 +2732,7 @@ function renderDone() {
   }
   const nOrders = manualGroups.reduce((a, g) => a + g.orders.length, 0) + plainFiltered.length;
   $('#doneCount').textContent = '주문 ' + nOrders + '건' + (manualGroups.length ? ' · 무송장 출고 묶음 ' + manualGroups.length + '개' : '');
+  renderCycleBar('done');
   // 스캔 검색 직후 자동 새로고침으로 다시 그려져도 3초 동안은 강조를 유지한다
   const hit = o.scanHit;
   if (hit && Date.now() - hit.at < 3000 && q === String(hit.q).toLowerCase()) highlightDoneSearch(hit.q);
@@ -5285,6 +5371,11 @@ function bindStaticEvents() {
   document.addEventListener('click', (e) => {
     const ca = e.target.closest('[data-cancel-ack]');
     if (ca) { e.preventDefault(); actCancelAck(ca.dataset.cancelAck, ca.dataset.cancelKind, ca.dataset.cancelSig || null, ca.dataset.cancelFrom || ''); }
+  });
+  // v2.10.5: [회차 마감 (다음 1번부터)] — [발송 대기]·[완료·발송내역] 상단 버튼 → 확인 모달 1회
+  document.addEventListener('click', (e) => {
+    const cc = e.target.closest('[data-cycle-close]');
+    if (cc) { e.preventDefault(); openCycleCloseModal(); }
   });
   $('#btnLogout').addEventListener('click', doLogout);
   $('#btnMyLogout').addEventListener('click', doLogout);
