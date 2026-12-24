@@ -2833,3 +2833,42 @@ div.fc-kpi:hover { border-color: var(--line); }
   .cycle-close-btn { margin-left: 0; }
   .seq-badge { font-size: 13px; padding: 3px 7px; }
 }
+
+/* ---------- v2.10.8: 🔔 스캔 알림 소리 설정 카드 + [상품 포장] 소리 바꾸기 링크 ---------- */
+.pack-sound-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.pack-sound-link { font-weight: 800; border: 1px solid var(--line); background: var(--panel); }
+.sound-card.sound-card-flash { animation: soundCardFlash 1.8s ease; }
+@keyframes soundCardFlash { 0%, 40% { box-shadow: 0 0 0 3px #f5c542; } 100% { box-shadow: 0 0 0 0 rgba(245, 197, 66, 0); } }
+.sound-top { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--panel-2); }
+.sound-vol { display: flex; align-items: center; gap: 10px; flex: 1 1 220px; min-width: 0; }
+.sound-vol label { white-space: nowrap; font-size: 12.5px; font-weight: 800; }
+.sound-vol b { font-variant-numeric: tabular-nums; color: var(--blue-ink); }
+.sound-vol input[type=range] { flex: 1 1 auto; min-width: 0; accent-color: var(--ink); }
+.sound-mute { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 800; cursor: pointer; padding: 4px 8px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel); white-space: nowrap; }
+.sound-mute input { width: 16px; height: 16px; margin: 0; }
+.sound-test-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+.sound-test-btn { font-weight: 800; }
+.sound-test-btn.ok { border-color: #9fd3b4; color: var(--ok); background: var(--ok-soft); }
+.sound-test-btn.done { border-color: #9fc0f0; color: var(--blue-ink); background: #eaf1ff; }
+.sound-test-btn.err { border-color: #e3b4b0; color: var(--err); background: var(--err-soft); }
+.sound-section { margin-top: 14px; }
+.sound-sec-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 7px; }
+.sound-sec-title { font-size: 13.5px; font-weight: 900; letter-spacing: -.01em; }
+.sound-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 6px; }
+.sound-opt { display: flex; align-items: stretch; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
+.sound-opt.active { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); background: #f2f5f8; }
+.sound-chip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; text-align: left; padding: 8px 9px; border: 0; background: transparent; cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--ink-2); line-height: 1.35; word-break: keep-all; }
+.sound-chip:hover { background: #f2f5f8; }
+.sound-opt.active .sound-chip { font-weight: 900; color: var(--ink); }
+.sound-chip-mark { flex: 0 0 auto; font-size: 10px; color: #9aa5b1; }
+.sound-chip.active .sound-chip-mark { color: var(--blue); }
+.sound-listen { flex: 0 0 34px; border: 0; border-left: 1px solid var(--line-soft); background: var(--panel-2); cursor: pointer; font-size: 11px; color: var(--ink-2); }
+.sound-listen:hover { background: #e7ecf1; }
+.sound-note { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--line-soft); line-height: 1.5; }
+@media (max-width: 520px) {
+  .sound-grid { grid-template-columns: 1fr; }
+  .sound-top { gap: 8px; padding: 9px 10px; }
+  .sound-vol { flex: 1 1 100%; }
+  .sound-test-row .sound-test-label { flex: 1 1 100%; }
+  .sound-test-btn { flex: 1 1 0; justify-content: center; text-align: center; }
+}

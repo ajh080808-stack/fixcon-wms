@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261224j" />
+<link rel="stylesheet" href="assets/styles.css?v=20261224k" />
 </head>
 <body class="auth-locked">
 
@@ -138,6 +138,11 @@
     </div>
 
     <div id="packCancelBanner" class="cancel-banner" hidden></div>
+
+    <div class="pack-sound-row">
+      <button class="btn small ghost pack-sound-link" id="btnPackSoundLink" type="button" title="초록색(정상)·검수 완료·빨간색(오류) 알림 소리를 [설정]에서 고릅니다">🔔 소리 바꾸기</button>
+      <span class="dim small">정상·검수 완료·오류 알림 소리를 작업대에 맞게 바꿀 수 있어요</span>
+    </div>
 
     <div id="verifyPanel" class="verify-panel" hidden></div>
 
@@ -644,6 +649,32 @@
       <div class="setting-row"><div><div class="setting-label">진동</div><div class="dim small">모바일에서 통과/오류를 진동으로 알립니다</div></div><label class="switch"><input type="checkbox" id="setVibe" /><span></span></label></div>
     </div>
 
+    <!-- v2.10.8: 🔔 스캔 알림 소리 설정 (초록색·검수 완료·빨간색 알림음 선택 + 한국어 목소리 + 볼륨) -->
+    <div class="panel panel-pad sound-card" id="soundSettingCard" style="margin-top:14px">
+      <div class="panel-head">
+        <div class="panel-head-title">
+          <h2 class="panel-title">🔔 스캔 알림 소리 설정</h2>
+          <span class="dim small">초록색(정상 스캔) · 검수 완료 · 빨간색(오류·오스캔·오류 송장)마다 원하는 소리를 고르세요</span>
+        </div>
+      </div>
+      <div class="sound-top">
+        <div class="sound-vol">
+          <label for="soundVolume">볼륨 <b id="soundVolumeVal">90%</b></label>
+          <input type="range" id="soundVolume" min="0" max="100" step="5" value="90" aria-label="스캔 알림 소리 볼륨" />
+        </div>
+        <label class="sound-mute"><input type="checkbox" id="soundMuted" /> <span>🔇 음소거</span></label>
+        <button class="btn small ghost" id="btnSoundReset" type="button">전체 기본값 복원</button>
+      </div>
+      <div class="sound-test-row">
+        <span class="dim small sound-test-label">선택한 소리 바로 테스트:</span>
+        <button class="btn small sound-test-btn ok" id="btnSoundTestOk" type="button">🟢 정상</button>
+        <button class="btn small sound-test-btn done" id="btnSoundTestDone" type="button">✅ 완료</button>
+        <button class="btn small sound-test-btn err" id="btnSoundTestErr" type="button">🔴 오류</button>
+      </div>
+      <div id="soundOptionSections"></div>
+      <div class="dim small sound-note">설정은 이 PC 브라우저에 자동 저장돼요. 작업대마다 편한 소리로 고르실 수 있어요! (실제 스캔 소리는 위 [효과음] 스위치가 켜져 있어야 납니다)</div>
+    </div>
+
     <div class="panel panel-pad" style="margin-top:14px">
       <div class="panel-head"><h2 class="panel-title">내 계정</h2><span class="dim small" id="myRoleInfo"></span></div>
       <div class="kv" id="myAccount"></div>
@@ -710,6 +741,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261224j"></script>
+<script type="module" src="assets/app.js?v=20261224k"></script>
 </body>
 </html>

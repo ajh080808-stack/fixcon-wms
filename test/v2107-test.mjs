@@ -9,8 +9,8 @@ const cfg = read('../assets/config.js');
 const labels = read('../assets/lib/labels.js');
 const printsheet = read('../assets/lib/printsheet.js');
 
-assert.ok(cfg.includes("version: '2.10.7'"), 'config version 2.10.7');
-assert.ok(html.includes('assets/app.js?v=20261224j') && html.includes('assets/styles.css?v=20261224j'), 'cache busting 20261224j');
+assert.ok(cfg.includes("version: '2.10.8'"), 'config version 2.10.7');
+assert.ok(html.includes('assets/app.js?v=20261224k') && html.includes('assets/styles.css?v=20261224k'), 'cache busting 20261224k');
 assert.ok(printsheet.includes('v2.10.7'), 'printsheet v2.10.7 주석');
 
 // ① 인쇄: @page 여백 0 (Chromium 머리글/바닥글은 @page 여백에만 찍힌다) + .print-sheet padding 10mm

@@ -33,6 +33,7 @@ import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, is
 import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
 import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
+import { createSoundEngine, listSounds, soundLabel } from './lib/soundpack.js';
 import {
   CR_IMAGE_BUCKET, CR_MAX_IMAGES, CR_CATEGORIES, CR_PRIORITIES, CR_TAB_OPTIONS, CR_FILTERS,
   CR_DEFAULT_PRIORITY, CR_AUTHOR_KEY, CR_OPEN_STATUSES,
@@ -128,6 +129,7 @@ function unlockAudio() {
     src.buffer = buf; src.connect(ctx.destination); src.start(0);
     audioUnlocked = ctx.state === 'running';
   } catch (e) {}
+  preloadSoundsOnce(); // MP3 목소리 미리 디코딩(첫 스캔부터 지연 없이)
   updateAlertButton();
 }
 function updateAlertButton() {
@@ -137,87 +139,97 @@ function updateAlertButton() {
   btn.classList.toggle('need-click', device.orderAlert && !audioUnlocked);
   label.textContent = !device.orderAlert ? '알림음 꺼짐' : (audioUnlocked ? '알림음 켜짐' : '소리 켜기(클릭)');
 }
-function beep(freqs, dur) {
-  if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate(freqs > 400 ? 30 : [40, 50, 40]); return; }
+/* v2.10.8: 스캔 알림 소리 선택기(soundpack.js) — 초록색(정상)·검수 완료·빨간색(오류)마다
+   작업자가 고른 합성 효과음/한국어 목소리 MP3 를 낸다. 설정은 이 PC 브라우저(localStorage)에만 저장. */
+let soundPreloaded = false;
+const soundPack = createSoundEngine({ getCtx: () => getAudioCtx() });
+function resumeAudioCtx() {
   const ctx = getAudioCtx();
-  if (!ctx) return;
-  try {
-    if (ctx.state === 'suspended') { ctx.resume(); }
-    let t = ctx.currentTime;
-    freqs.forEach((f) => {
-      const o = ctx.createOscillator(); const g = ctx.createGain();
-      o.frequency.value = f;
-      g.gain.value = Math.max(0.0001, Number(device.volume || 0.6) * 0.25);
-      o.connect(g); g.connect(ctx.destination);
-      o.start(t); o.stop(t + dur);
-      t += dur + 0.02;
-    });
-  } catch (e) {}
-  if (device.vibe && navigator.vibrate) navigator.vibrate(freqs[0] > 400 ? 30 : [40, 50, 40]);
+  if (ctx) { try { if (ctx.state === 'suspended') ctx.resume(); } catch (e) {} }
+  return ctx;
 }
-function playOk() { beep([880, 1320], 0.07); }
-
-/* v2.9.7: 창고용 오류 싸이렌 — 880↔1450Hz 를 왕복하는 큰 경고음(약 0.72초, v2.9.6 1.44초의 절반).
-   · 효과음(device.sound) 이 켜져 있으면 device.volume 설정과 무관하게 항상 큰 소리로 울린다.
-   · 톱니파 + 구형파 이중 오실레이터를 컴프레서에 물려 클리핑 없이 크게.
-   · 직전 싸이렌이 아직 울리는 중이면 겹치지 않도록 무시(스로틀)하고, 끝나면 정리한다. */
-let sirenNodes = null;
-let sirenBusyUntil = 0;
-function stopSiren() {
-  if (sirenNodes) {
-    sirenNodes.forEach((n) => { try { if (n.stop) n.stop(); } catch (e) {} try { if (n.disconnect) n.disconnect(); } catch (e) {} });
-    sirenNodes = null;
-  }
+function preloadSoundsOnce() {
+  if (soundPreloaded) return;
+  soundPreloaded = true;
+  try { Promise.resolve(soundPack.preload()).catch(() => {}); } catch (e) {}
+}
+function playOk() {
+  if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate(30); return; }
+  resumeAudioCtx();
+  soundPack.play('ok');
+  if (device.vibe && navigator.vibrate) navigator.vibrate(30);
+}
+/* v2.10.8: [상품 포장] 2차 최종 검수 완료(1/1 · N/N 완성) 순간 전용 */
+function playDone() {
+  if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate([30, 40, 30]); return; }
+  resumeAudioCtx();
+  soundPack.play('done');
+  if (device.vibe && navigator.vibrate) navigator.vibrate([30, 40, 30]);
 }
 function playErr() {
-  if (!device.sound) {
-    if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]);
-    return;
-  }
-  const ctx = getAudioCtx();
-  if (!ctx) return;
-  const nowMs = Date.now();
-  if (sirenBusyUntil > nowMs) return; // 재생 중이면 겹치지 않게 무시
-  try {
-    if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
-    stopSiren();
-    const t0 = ctx.currentTime + 0.02;
-    const step = 0.18;
-    const seq = [880, 1450, 880, 1450]; // v2.9.7: 0.18초 × 4 = 0.72초 · 왕복 1.5회 (기존 8구간의 절반)
-    const total = step * seq.length;
-    const master = ctx.createGain();
-    master.gain.setValueAtTime(0.0001, t0);
-    master.gain.linearRampToValueAtTime(0.95, t0 + 0.015);
-    master.gain.setValueAtTime(0.95, t0 + total - 0.06);
-    master.gain.linearRampToValueAtTime(0.0001, t0 + total);
-    const comp = ctx.createDynamicsCompressor();
-    try {
-      comp.threshold.value = -18; comp.knee.value = 12; comp.ratio.value = 6;
-      comp.attack.value = 0.003; comp.release.value = 0.12;
-    } catch (e) {}
-    master.connect(comp); comp.connect(ctx.destination);
-    const nodes = [master, comp];
-    const mk = (type, gain, detune) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = type;
-      o.detune.value = detune || 0;
-      g.gain.value = gain;
-      seq.forEach((f, i) => o.frequency.setValueAtTime(f, t0 + i * step));
-      o.connect(g); g.connect(master);
-      o.start(t0); o.stop(t0 + total + 0.02);
-      nodes.push(o); nodes.push(g);
-      return o;
-    };
-    mk('sawtooth', 0.55, 0);
-    const sq = mk('square', 0.45, 7);
-    sirenNodes = nodes;
-    sirenBusyUntil = nowMs + total * 1000 + 120;
-    sq.onended = () => {
-      if (sirenNodes === nodes) { sirenNodes = null; }
-    };
-  } catch (e) {}
+  if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]); return; }
+  resumeAudioCtx();
+  soundPack.play('err'); // 진행 중인 ok/done 소리는 엔진이 즉시 끊고 오류 소리를 최우선 재생
   if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]);
+}
+
+/* ---------------- 스캔 알림 소리 설정 카드([설정] 탭) ---------------- */
+const SOUND_SECTIONS = [
+  { slot: 'ok', title: '🟢 초록색: 정상 스캔', desc: '물건·주문서·송장을 정상 스캔했을 때' },
+  { slot: 'done', title: '✅ 검수 완료', desc: '[상품 포장] 2차 최종 검수(1/1 · N/N)를 마쳤을 때' },
+  { slot: 'err', title: '🔴 빨간색: 오류·오스캔·오류 송장', desc: '오스캔·잘못된 송장·검수 거절 경고' }
+];
+function renderSoundSettings() {
+  const prefs = soundPack.getPrefs();
+  const vol = $('#soundVolume');
+  if (vol) vol.value = String(prefs.volume);
+  const volVal = $('#soundVolumeVal');
+  if (volVal) volVal.textContent = prefs.volume + '%';
+  const mute = $('#soundMuted');
+  if (mute) mute.checked = !!prefs.muted;
+  const wrap = $('#soundOptionSections');
+  if (!wrap) return;
+  wrap.innerHTML = SOUND_SECTIONS.map((sec) => {
+    const opts = listSounds(sec.slot);
+    const chips = opts.map((o) => {
+      const on = prefs[sec.slot] === o.id;
+      return '<div class="sound-opt' + (on ? ' active' : '') + '">' +
+        '<button type="button" class="sound-chip' + (on ? ' active' : '') + '" data-sound-slot="' + sec.slot + '" data-sound-id="' + esc(o.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '" title="' + esc(o.label) + '">' +
+          '<span class="sound-chip-mark">' + (on ? '●' : '○') + '</span>' + esc(o.label) +
+        '</button>' +
+        '<button type="button" class="sound-listen" data-sound-preview-slot="' + sec.slot + '" data-sound-preview-id="' + esc(o.id) + '" title="미리듣기" aria-label="' + esc(o.label) + ' 미리듣기">▶</button>' +
+      '</div>';
+    }).join('');
+    return '<div class="sound-section" data-sound-section="' + sec.slot + '">' +
+      '<div class="sound-sec-head"><h3 class="sound-sec-title">' + sec.title + '</h3><span class="dim small">' + esc(sec.desc) + '</span></div>' +
+      '<div class="sound-grid">' + chips + '</div></div>';
+  }).join('');
+}
+function selectSoundSetting(slot, id) {
+  soundPack.updatePrefs({ [slot]: id });
+  renderSoundSettings();
+  resumeAudioCtx();
+  soundPack.preview(slot, id);
+  const label = slot === 'done' && id === 'same' ? soundLabel('ok', soundPack.getPrefs().ok) : soundLabel(slot, id);
+  toast('알림 소리 저장 · ' + label, 'ok', 1600);
+}
+async function openSoundSettingsFromPack() {
+  await switchView('settings');
+  renderSoundSettings();
+  const card = $('#soundSettingCard');
+  if (!card) return;
+  // 상단 고정 헤더(앱바·탭)에 카드 제목이 가리지 않도록 그 높이만큼 띄워 스크롤
+  try {
+    const head = $('.appbar');
+    const tabsEl = $('#tabs');
+    const off = (head ? head.offsetHeight : 0) + (tabsEl && tabsEl.offsetParent ? tabsEl.offsetHeight : 0) + 12;
+    const top = card.getBoundingClientRect().top + window.scrollY - off;
+    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  } catch (e) { try { card.scrollIntoView({ block: 'start' }); } catch (e2) {} }
+  card.classList.remove('sound-card-flash');
+  void card.offsetWidth;
+  card.classList.add('sound-card-flash');
+  setTimeout(() => card.classList.remove('sound-card-flash'), 1900);
 }
 
 function dingDong() {
@@ -1910,7 +1922,8 @@ async function handleVerifyScanInput(rawOverride) {
       if (res.already) {
         toast('이미 검수 완료된 주문서입니다: ' + oid, '', 2000); playOk();
       } else {
-        playOk();
+        // v2.10.8: 2차 최종 검수 완료(1/1 · N/N 완성) 순간에는 [검수 완료] 소리, 개별 통과는 정상 스캔 소리
+        if (res.all_verified) playDone(); else playOk();
         flash('ok', res.all_verified ? '2차 검수 완료' : '검수 통과', esc(oid) + (res.all_verified ? ' · 묶음 전체 검수 완료' : ' · ' + res.verified_count + '/' + res.total_count));
       }
       const fresh = await rpc('fc_lookup_tracking', { p_tracking_no: v.tracking });
@@ -4885,6 +4898,7 @@ async function loadSettings() {
   $('#setVolume').value = String(device.volume);
   $('#setAutoFocus').checked = !!device.autoFocus;
   $('#setVibe').checked = !!device.vibe;
+  renderSoundSettings();
   updateAlertButton();
   const p = state.perms || {};
   $('#myRoleInfo').textContent = p.is_admin ? '관리자' : (PERMISSION_KEYS.filter((k) => p[k]).map((k) => PERMISSION_LABELS[k]).join(' · ') || '권한 없음');
@@ -5860,13 +5874,43 @@ function bindStaticEvents() {
   $('#btnTestSiren').addEventListener('click', () => {
     unlockAudio();
     if (!device.sound) { toast('효과음이 꺼져 있습니다. 위 [효과음] 스위치를 켜세요', '', 2600); return; }
-    sirenBusyUntil = 0; stopSiren(); playErr();
-    toast('오류 싸이렌 — 창고에서 들리는지 확인하세요', 'err', 2200);
+    soundPack.stopAll(); playErr();
+    toast('오류 알림음 — 지금 고른 빨간색 소리입니다', 'err', 2200);
   });
   $('#setSound').addEventListener('change', (e) => { device.sound = e.target.checked; saveDevice(); });
   $('#setVolume').addEventListener('input', (e) => { device.volume = Number(e.target.value); saveDevice(); });
   $('#setAutoFocus').addEventListener('change', (e) => { device.autoFocus = e.target.checked; saveDevice(); });
   $('#setVibe').addEventListener('change', (e) => { device.vibe = e.target.checked; saveDevice(); });
+  /* v2.10.8: 🔔 스캔 알림 소리 설정 카드 — 클릭 즉시 선택+저장+미리듣기 */
+  $('#soundVolume').addEventListener('input', (e) => {
+    const v = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+    soundPack.updatePrefs({ volume: v });
+    const volVal = $('#soundVolumeVal'); if (volVal) volVal.textContent = v + '%';
+  });
+  $('#soundVolume').addEventListener('change', () => { unlockAudio(); soundPack.preview('ok'); });
+  $('#soundMuted').addEventListener('change', (e) => {
+    soundPack.updatePrefs({ muted: !!e.target.checked });
+    if (!e.target.checked) { unlockAudio(); soundPack.preview('ok'); }
+    toast(e.target.checked ? '스캔 알림음 음소거됨' : '스캔 알림음 켜짐', '', 1500);
+  });
+  $('#btnSoundReset').addEventListener('click', () => {
+    soundPack.resetPrefs(); renderSoundSettings();
+    toast('알림 소리를 전체 기본값으로 되돌렸습니다', 'ok', 1800);
+  });
+  $('#btnSoundTestOk').addEventListener('click', () => { unlockAudio(); soundPack.preview('ok'); toast('🟢 정상 스캔 소리 테스트', '', 1200); });
+  $('#btnSoundTestDone').addEventListener('click', () => { unlockAudio(); soundPack.preview('done'); toast('✅ 검수 완료 소리 테스트', '', 1200); });
+  $('#btnSoundTestErr').addEventListener('click', () => { unlockAudio(); soundPack.preview('err'); toast('🔴 오류 소리 테스트', 'err', 1200); });
+  $('#soundOptionSections').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-sound-slot]');
+    if (chip) { unlockAudio(); selectSoundSetting(chip.dataset.soundSlot, chip.dataset.soundId); return; }
+    const listen = e.target.closest('[data-sound-preview-slot]');
+    if (listen) {
+      unlockAudio();
+      soundPack.preview(listen.dataset.soundPreviewSlot, listen.dataset.soundPreviewId);
+      toast('미리듣기 · ' + soundLabel(listen.dataset.soundPreviewSlot, listen.dataset.soundPreviewId), '', 1400);
+    }
+  });
+  $('#btnPackSoundLink').addEventListener('click', () => { openSoundSettingsFromPack(); });
   $('#btnMyPassword').addEventListener('click', () => {
     formModal({
       title: '비밀번호 변경',
@@ -5884,6 +5928,7 @@ function bindStaticEvents() {
   $('#btnUserNew').addEventListener('click', openUserNewModal);
 
   loadDevice();
+  renderSoundSettings();
 
   // ---- 9. 수정 요청 게시판 (v2.10.0) ----
   initReqForm();
