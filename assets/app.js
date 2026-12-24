@@ -258,7 +258,7 @@ const state = {
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [], cycle: null },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false },
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '' },
-  labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
+  labels: { unprinted: [], qty: {}, batches: [], page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
   preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', unit: PP_UNIT_DEFAULT, boundary: false, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
@@ -509,7 +509,9 @@ async function refreshAfterCancel() {
   else if (state.view === 'done') { try { await loadDone(); } catch (e) {} }
 }
 
-async function actCancelAck(orderId, kind, sig, fromStage) {
+const cancelAckInFlight = new Set(); // v2.10.7: 확인 클릭 직후 연타(중복 RPC) 방지
+async function actCancelAck(orderId, kind, sig, fromStage, btn) {
+  if (cancelAckInFlight.has(orderId)) return;
   const full = kind === 'FULL';
   const fromPacked = fromStage === 'PACKED';
   let msg;
@@ -523,6 +525,8 @@ async function actCancelAck(orderId, kind, sig, fromStage) {
       : '초과로 찍은 물건이 있으면 박스에서 빼고 정리한 뒤, 수정된 수량으로 계속 진행합니다.');
   }
   if (!confirm(msg)) return;
+  cancelAckInFlight.add(orderId);
+  if (btn) btn.disabled = true;
   try {
     const res = await rpc('fc_cancel_ack', { p_order_id: orderId, p_expected_cancel_sig: sig || null });
     if (res.action === 'ALREADY' || res.action === 'NOOP') {
@@ -553,6 +557,9 @@ async function actCancelAck(orderId, kind, sig, fromStage) {
   } catch (err) {
     playErr();
     toast(err.message || '취소 확인을 처리하지 못했습니다', 'err', 4200);
+  } finally {
+    cancelAckInFlight.delete(orderId);
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1017,12 +1024,14 @@ const scheduleOrderScan = debounce(() => { scanNewOrders(false); }, 500);
    ===================================================================== */
 const PICK_FILTERS = [['all', '전체'], ['unprinted', '신규·미출력'], ['printed', '인쇄됨'], ['picking', '피킹 중']];
 
+const PICK_LIMIT = 200;
 async function loadPick() {
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .in('stage', ['NEW', 'PICKING']).eq('paid', 'T').eq('canceled', false)
-    .order('ordered_at', { ascending: false }).limit(200);
+    .order('ordered_at', { ascending: false }).limit(PICK_LIMIT);
   if (error) throw new Error(error.message);
   const list = (orders || []).filter(isPaidOrder);
+  state.pick.truncated = (orders || []).length >= PICK_LIMIT; // v2.10.7: 상한 도달 시 잘림 안내
   let pending = [];
   try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
   state.cancelPending = pending;
@@ -1105,7 +1114,8 @@ function renderPick() {
     wrap.innerHTML = list.map(pickCardHtml).join('');
   }
   $('#pickCount').textContent = '주문서 ' + list.length + '장' + (st.unprinted ? ' · 신규 ' + st.unprinted + '장' : '') +
-    ((state.pick.cancels || []).length ? ' · 취소 확인 필요 ' + state.pick.cancels.length + '건' : '');
+    ((state.pick.cancels || []).length ? ' · 취소 확인 필요 ' + state.pick.cancels.length + '건' : '') +
+    (state.pick.truncated ? ' · 상한 ' + PICK_LIMIT + '장 도달 — 최신 ' + PICK_LIMIT + '장만 표시(이후 잘림)' : '');
 }
 
 function pickCardHtml(o) {
@@ -1447,6 +1457,7 @@ async function reloadActiveTab() {
   else if (state.view === 'pick') { try { await loadPick(); } catch (e) {} }
 }
 
+const PACK_LIMIT = 500;
 async function loadPack() {
   // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
   // v2.10.4(DB 013): 발송 대기(PACKED · READY_NO_TRACKING)까지 넘어간 묶음과 같은 수령인 이름의 추가 주문이
@@ -1463,9 +1474,10 @@ async function loadPack() {
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
     .order('picked_at', { ascending: false, nullsFirst: false })
     .order('stage_updated_at', { ascending: false, nullsFirst: false })
-    .order('order_id', { ascending: false }).limit(500);
+    .order('order_id', { ascending: false }).limit(PACK_LIMIT);
   if (error) throw new Error(error.message);
   const list = (orders || []).filter(isPaidOrder);
+  state.pack.truncated = (orders || []).length >= PACK_LIMIT; // v2.10.7: 상한 도달 시 잘림 안내
   let pending = [];
   try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
   state.cancelPending = pending;
@@ -1581,7 +1593,8 @@ function renderPack() {
   } else {
     wrap.innerHTML = cards.map(packCardHtml).join('');
   }
-  $('#packCount').textContent = '주문서 ' + o.orders.length + '장 · 묶음 ' + groups.length + '개';
+  $('#packCount').textContent = '주문서 ' + o.orders.length + '장 · 묶음 ' + groups.length + '개' +
+    (o.truncated ? ' · 상한 ' + PACK_LIMIT + '장 도달 — 최신 ' + PACK_LIMIT + '장만 표시(이후 잘림)' : '');
   updatePackBulkBar();
 }
 
@@ -1940,12 +1953,14 @@ function readyIsEligible(ship) {
     && ['NONE', 'FAILED'].includes(String(ship.dispatch_status || 'NONE'));
 }
 
+const READY_LIMIT = 300;
 async function loadReady() {
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .in('stage', ['PACKED', 'READY_NO_TRACKING']).eq('paid', 'T').eq('canceled', false)
-    .order('ordered_at', { ascending: false }).limit(300);
+    .order('ordered_at', { ascending: false }).limit(READY_LIMIT);
   if (error) throw new Error(error.message);
   const list = (orders || []).filter(isPaidOrder);
+  state.ready.truncated = (orders || []).length >= READY_LIMIT; // v2.10.7: 상한 도달 시 잘림 안내
   let pending = [];
   try { pending = await fetchCancelPending(); } catch (e) { pending = state.cancelPending || []; }
   state.cancelPending = pending;
@@ -2105,7 +2120,8 @@ function renderReady() {
     wrap.innerHTML = cards.map(readyCardHtml).join('');
   }
   const orderCount = groups.reduce((a, g) => a + g.orders.length, 0);
-  $('#readyCount').textContent = '묶음 ' + groups.length + '개 · 주문 ' + orderCount + '장 · 송장 대기 ' + tracked.length + ' · 무송장 대기 ' + noTrack.length;
+  $('#readyCount').textContent = '묶음 ' + groups.length + '개 · 주문 ' + orderCount + '장 · 송장 대기 ' + tracked.length + ' · 무송장 대기 ' + noTrack.length +
+    (state.ready.truncated ? ' · 상한 ' + READY_LIMIT + '장 도달 — 최신 ' + READY_LIMIT + '장만 표시(이후 잘림)' : '');
   renderCycleBar('ready');
   updateReadyBulkBar();
 }
@@ -2222,8 +2238,12 @@ function updateReadyBulkBar() {
 }
 
 /* [상품 포장으로 되돌리기] — PACKED·READY_NO_TRACKING 묶음 → OPEN/PICKED (재검수) */
-async function actReadyRevert(shipmentId) {
+const readyRevertInFlight = new Set(); // v2.10.7: 확인 클릭 직후 연타(중복 RPC) 방지
+async function actReadyRevert(shipmentId, btn) {
+  if (readyRevertInFlight.has(Number(shipmentId))) return;
   if (!confirm('묶음 #' + shipmentId + ' 을(를) [상품 포장]으로 되돌릴까요?\n검수·포장 완료가 초기화되어 다시 검수해야 합니다. 송장번호는 그대로 유지됩니다.')) return;
+  readyRevertInFlight.add(Number(shipmentId));
+  if (btn) btn.disabled = true;
   try {
     const res = await rpc('fc_reopen_packed_shipment', { p_shipment_id: Number(shipmentId) });
     playOk();
@@ -2232,6 +2252,7 @@ async function actReadyRevert(shipmentId) {
     if (state.pack.verify) { state.pack.verify = null; renderVerifyPanel(); }
     await loadReady();
   } catch (err) { playErr(); toast(err.message || '되돌리지 못했습니다', 'err', 4000); }
+  finally { readyRevertInFlight.delete(Number(shipmentId)); if (btn) btn.disabled = false; }
 }
 
 /* [출고 완료] — 무송장 묶음: 선택한 실제 출고 방식(handoff_method)을 기록하고 완료·발송내역으로 */
@@ -2550,6 +2571,7 @@ function handoffBadgeHtml(ship) {
   return '<span class="badge ok ' + handoffBadgeClass(m) + '" title="무송장 출고 완료 시 선택한 실제 출고 방식">무송장 출고 · ' + esc(handoffLabel(m)) + '</span>';
 }
 
+const DONE_LIMIT = 300;
 async function loadDone() {
   const range = state.done.range || '7d';
   const nowMs = Date.now();
@@ -2559,9 +2581,10 @@ async function loadDone() {
   // v2.9: 완료·발송내역은 실제 출고된 주문만 — SHIPPED / CLOSED / CANCELED (PACKED·READY_NO_TRACKING 은 발송 대기 탭)
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .in('stage', ['SHIPPED', 'CLOSED', 'CANCELED']).eq('paid', 'T')
-    .order('updated_at', { ascending: false }).limit(300);
+    .order('updated_at', { ascending: false }).limit(DONE_LIMIT);
   if (error) throw new Error(error.message);
   let list = (orders || []).filter(isPaidOrder);
+  state.done.truncated = (orders || []).length >= DONE_LIMIT; // v2.10.7: 상한 도달 시 잘림 안내
   if (range !== 'all') {
     list = list.filter((o) => {
       const t = new Date(o.closed_at || o.verified_at || o.updated_at || o.ordered_at || 0).getTime();
@@ -2731,7 +2754,8 @@ function renderDone() {
     wrap.innerHTML = html.join('');
   }
   const nOrders = manualGroups.reduce((a, g) => a + g.orders.length, 0) + plainFiltered.length;
-  $('#doneCount').textContent = '주문 ' + nOrders + '건' + (manualGroups.length ? ' · 무송장 출고 묶음 ' + manualGroups.length + '개' : '');
+  $('#doneCount').textContent = '주문 ' + nOrders + '건' + (manualGroups.length ? ' · 무송장 출고 묶음 ' + manualGroups.length + '개' : '') +
+    (o.truncated ? ' · 상한 ' + DONE_LIMIT + '건 도달 — 최신 ' + DONE_LIMIT + '건만 표시(이후 잘림)' : '');
   renderCycleBar('done');
   // 스캔 검색 직후 자동 새로고침으로 다시 그려져도 3초 동안은 강조를 유지한다
   const hit = o.scanHit;
@@ -3346,11 +3370,13 @@ async function loadLabels() {
   renderPreprintTable({ sync: true });
   renderPreprintQueue();
 }
+const UNPRINTED_MAX = 5000; // v2.10.7: 2000 → 5000 상향(오늘 아침 미출력 2,452개에서 잘리던 것)
 async function loadUnprinted() {
   const serials = await fetchAll('fc_serials', 'serial_no,sku,status,received_at,label_printed_at', {
     filter: (q) => q.is('label_printed_at', null).in('status', ['IN_STOCK', 'RESERVED']),
-    order: 'serial_no', maxRows: 2000, pageSize: 1000
+    order: 'serial_no', maxRows: UNPRINTED_MAX, pageSize: 1000
   });
+  state.labels.unprintedTruncated = serials.length >= UNPRINTED_MAX; // 상한 도달 시 잘림 안내
   const map = new Map();
   serials.forEach((s) => {
     if (!map.has(s.sku)) map.set(s.sku, { sku: s.sku, name: itemName(s.sku), serials: [] });
@@ -3367,7 +3393,8 @@ function renderUnprinted() {
   const groups = state.labels.unprinted.filter((g) => !q || (g.sku + ' ' + g.name).toLowerCase().includes(q));
   const total = groups.reduce((a, g) => a + g.serials.length, 0);
   const info = $('#unprintedInfo');
-  if (info) info.textContent = '품목 ' + groups.length + '개 · 미출력 고유번호 ' + total + '개';
+  if (info) info.textContent = '품목 ' + groups.length + '개 · 미출력 고유번호 ' + total + '개' +
+    (state.labels.unprintedTruncated ? ' · 상한 ' + UNPRINTED_MAX + '개 도달 — 이후 잘림(라벨 발행 후 새로고침)' : '');
   if (!groups.length) { wrap.innerHTML = '<div class="dim small">미출력 고유번호가 없습니다.</div>'; return; }
   wrap.innerHTML = groups.slice(0, 400).map((g) => {
     const qty = Math.min(g.serials.length, Math.max(0, Number(state.labels.qty[g.sku] || 0)));
@@ -3451,14 +3478,8 @@ async function loadBatches() {
   const { data: batches } = await sb.from('fc_label_batches').select('*').order('batch_id', { ascending: false }).limit(12);
   const list = batches || [];
   state.labels.batches = list;
-  const ids = list.map((b) => b.batch_id);
-  let rows = [];
-  if (ids.length) {
-    const res = await sb.from('fc_label_batch_serials').select('batch_id,serial_no,sku,cell_no').in('batch_id', ids).limit(1000);
-    rows = res.data || [];
-  }
-  state.labels.batchRows = {};
-  rows.forEach((r) => { (state.labels.batchRows[r.batch_id] = state.labels.batchRows[r.batch_id] || []).push(r); });
+  // v2.10.7: 아무 데서도 읽지 않던 fc_label_batch_serials .limit(1000) 조회와 state.labels.batchRows 제거
+  //   (배치 행은 열 때마다 batchRowsFor(batchId) 로 그 배치만 불러온다)
   renderBatches();
   await syncQueueStatuses();
   try { await syncPreprintQueueStatuses(); } catch (e) {}
@@ -5370,7 +5391,7 @@ function bindStaticEvents() {
   // 취소 확인 버튼 — 경고 배너·주문 카드 어디서든 동작
   document.addEventListener('click', (e) => {
     const ca = e.target.closest('[data-cancel-ack]');
-    if (ca) { e.preventDefault(); actCancelAck(ca.dataset.cancelAck, ca.dataset.cancelKind, ca.dataset.cancelSig || null, ca.dataset.cancelFrom || ''); }
+    if (ca) { e.preventDefault(); actCancelAck(ca.dataset.cancelAck, ca.dataset.cancelKind, ca.dataset.cancelSig || null, ca.dataset.cancelFrom || '', ca); }
   });
   // v2.10.5: [회차 마감 (다음 1번부터)] — [발송 대기]·[완료·발송내역] 상단 버튼 → 확인 모달 1회
   document.addEventListener('click', (e) => {
@@ -5518,7 +5539,7 @@ function bindStaticEvents() {
     if (pr) printOrderSheet(pr.dataset.printOrder);
     else if (rt) openTrackingModal(Number(rt.dataset.readyTrack), state.ready.shipments.get(Number(rt.dataset.readyTrack)));
     else if (rc) actClearTracking(Number(rc.dataset.readyClearTrack));
-    else if (rv) actReadyRevert(Number(rv.dataset.readyRevert));
+    else if (rv) actReadyRevert(Number(rv.dataset.readyRevert), rv);
     else if (ma) openAddOrdersModal(Number(ma.dataset.readyMergeAdd));
     else if (ro) actRemoveOrderFromShipment(Number(ro.dataset.readyRemoveShip), ro.dataset.readyRemoveOrder);
     else if (hc) actHandoffComplete(Number(hc.dataset.handoffComplete));

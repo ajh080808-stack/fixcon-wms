@@ -246,7 +246,7 @@ const libCode = lib.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 assert.ok(app.includes("import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';"), 'app.js imports sortPackCards + isAutoReopened*');
 assert.ok(app.includes(".order('picked_at', { ascending: false, nullsFirst: false })"), 'loadPack orders by picked_at desc nulls last (LIFO)');
 assert.ok(app.includes(".order('stage_updated_at', { ascending: false, nullsFirst: false })"), 'loadPack orders by stage_updated_at desc');
-assert.ok(app.includes(".order('order_id', { ascending: false }).limit(500)"), 'loadPack order_id desc · limit 500');
+assert.ok(app.includes(".order('order_id', { ascending: false }).limit(PACK_LIMIT)") && app.includes('const PACK_LIMIT = 500;'), 'loadPack order_id desc · limit 500 (v2.10.7 PACK_LIMIT)');
 assert.ok(app.includes('cards = sortPackCards(cards);'), 'renderPack uses sortPackCards');
 assert.ok(!app.includes('cards.sort((a, b) => b.ts - a.ts)'), 'old ordered_at DESC sort removed');
 assert.ok(app.includes('v2.10.3: 첫 주문 피킹 순 고정'), 'renderPack sort comment (v2.10.3) intact');
@@ -254,8 +254,8 @@ assert.ok(app.includes('v2.10.4: DB 013 이 자동 복귀시킨 묶음'), 'loadP
 assert.ok(!app.includes('합쳐진 묶음만 맨 위'), 'old Tier 0 comment removed');
 assert.ok(app.includes("const PACK_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '검수·포장 완료']];"), 'PACK_FILTERS unchanged');
 assert.ok(html.includes('id="packSortNote"') && html.includes('정렬: 발송 대기 복귀 건 맨 위 / 나머지 첫 주문 피킹 순 고정'), 'index.html sort note updated (v2.10.4)');
-assert.ok(cfg.includes("version: '2.10.6'"), 'config version 2.10.6');
-assert.ok(html.includes('assets/app.js?v=20261224i') && html.includes('assets/styles.css?v=20261224i'), 'cache busting 20261224i');
+assert.ok(cfg.includes("version: '2.10.7'"), 'config version 2.10.7');
+assert.ok(html.includes('assets/app.js?v=20261224j') && html.includes('assets/styles.css?v=20261224j'), 'cache busting 20261224j');
 
 // v2.10.4 연결: loadPack 토스트 · renderPack 복귀 배지 · styles
 assert.ok(app.includes('fc_auto_pair_scan'), 'loadPack calls fc_auto_pair_scan');

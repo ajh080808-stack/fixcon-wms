@@ -29,6 +29,10 @@ def _decode_json(value: Any) -> Any:
 
 
 class PgRepository:
+    """v0.8.1(2026-12-24, DB 016): upsert_order · upsert_order_items 는 ON CONFLICT DO UPDATE 에
+    WHERE ... IS DISTINCT FROM 가드를 둬서 변경 없는 행은 UPDATE(updated_at·last_synced_at)를 만들지 않는다.
+    (20초 폴러가 같은 220행을 반복 인제스트하며 WAL 을 태우던 것을 줄인다 — 값이 바뀐 행만 갱신)"""
+
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
         self._pool: asyncpg.Pool | None = None
@@ -146,6 +150,30 @@ class PgRepository:
               raw = excluded.raw,
               last_synced_at = now(),
               updated_at = now()
+            where coalesce(excluded.member_id, public.fc_orders.member_id) is distinct from public.fc_orders.member_id
+               or coalesce(excluded.buyer_name, public.fc_orders.buyer_name) is distinct from public.fc_orders.buyer_name
+               or excluded.receiver_name is distinct from public.fc_orders.receiver_name
+               or excluded.receiver_phone is distinct from public.fc_orders.receiver_phone
+               or excluded.receiver_phone_raw is distinct from public.fc_orders.receiver_phone_raw
+               or excluded.receiver_zip is distinct from public.fc_orders.receiver_zip
+               or excluded.receiver_address is distinct from public.fc_orders.receiver_address
+               or excluded.receiver_address_norm is distinct from public.fc_orders.receiver_address_norm
+               or excluded.shipping_memo is distinct from public.fc_orders.shipping_memo
+               or excluded.ordered_at is distinct from public.fc_orders.ordered_at
+               or excluded.paid is distinct from public.fc_orders.paid
+               or coalesce(excluded.paid_at, public.fc_orders.paid_at) is distinct from public.fc_orders.paid_at
+               or excluded.canceled is distinct from public.fc_orders.canceled
+               or excluded.order_status_summary is distinct from public.fc_orders.order_status_summary
+               or excluded.order_place_id is distinct from public.fc_orders.order_place_id
+               or excluded.market_id is distinct from public.fc_orders.market_id
+               or excluded.total_qty is distinct from public.fc_orders.total_qty
+               or excluded.merge_group_key is distinct from public.fc_orders.merge_group_key
+               or excluded.merge_key_kind is distinct from public.fc_orders.merge_key_kind
+               or excluded.merge_hold is distinct from public.fc_orders.merge_hold
+               or excluded.carrier_code is distinct from public.fc_orders.carrier_code
+               or excluded.carrier_name is distinct from public.fc_orders.carrier_name
+               or excluded.carrier_kind is distinct from public.fc_orders.carrier_kind
+               or excluded.raw is distinct from public.fc_orders.raw
             """,
             order["order_id"], order["store_id"], order.get("member_id"), order.get("buyer_name"),
             order.get("receiver_name") or "", order.get("receiver_phone") or "",
@@ -192,6 +220,22 @@ class PgRepository:
                   option_price = coalesce(excluded.option_price, public.fc_order_items.option_price),
                   payment_price = coalesce(excluded.payment_price, public.fc_order_items.payment_price),
                   updated_at = now()
+                where coalesce(excluded.sku, public.fc_order_items.sku) is distinct from public.fc_order_items.sku
+                   or excluded.cafe24_product_no is distinct from public.fc_order_items.cafe24_product_no
+                   or excluded.cafe24_variant_code is distinct from public.fc_order_items.cafe24_variant_code
+                   or excluded.product_name is distinct from public.fc_order_items.product_name
+                   or excluded.option_name is distinct from public.fc_order_items.option_name
+                   or excluded.ordered_qty is distinct from public.fc_order_items.ordered_qty
+                   or excluded.canceled_qty is distinct from public.fc_order_items.canceled_qty
+                   or excluded.cafe24_item_status is distinct from public.fc_order_items.cafe24_item_status
+                   or (case when excluded.claim_code <> '' then excluded.claim_code else public.fc_order_items.claim_code end) is distinct from public.fc_order_items.claim_code
+                   or greatest(public.fc_order_items.claim_quantity, excluded.claim_quantity) is distinct from public.fc_order_items.claim_quantity
+                   or (excluded.sku is null and public.fc_order_items.sku is null) is distinct from public.fc_order_items.unmapped
+                   or (case when excluded.carrier_code <> '' then excluded.carrier_code else public.fc_order_items.carrier_code end) is distinct from public.fc_order_items.carrier_code
+                   or (case when excluded.carrier_name <> '' then excluded.carrier_name else public.fc_order_items.carrier_name end) is distinct from public.fc_order_items.carrier_name
+                   or coalesce(excluded.unit_price, public.fc_order_items.unit_price) is distinct from public.fc_order_items.unit_price
+                   or coalesce(excluded.option_price, public.fc_order_items.option_price) is distinct from public.fc_order_items.option_price
+                   or coalesce(excluded.payment_price, public.fc_order_items.payment_price) is distinct from public.fc_order_items.payment_price
                 """,
                 it["order_item_id"], it["order_id"], it.get("cafe24_variant_code") or None,
                 it.get("cafe24_product_no") or "", it.get("product_name") or "",

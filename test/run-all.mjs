@@ -22,4 +22,5 @@ import './packsort-test.mjs';
 import './packrecipient-test.mjs';
 import './changerequests-test.mjs';
 import './orderwatch-test.mjs';
+import './v2107-test.mjs';
 console.log('ALL NODE TESTS PASSED');

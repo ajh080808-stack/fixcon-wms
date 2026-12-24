@@ -1,4 +1,6 @@
 /* A4 주문서(인쇄) HTML 빌더 — 순수 함수 (node test/printsheet-test.mjs 로 검증)
+   v2.10.7: 인쇄 바닥글 사이트 주소·머리글 제거 — styles.css @page margin 0 + .print-sheet padding 10mm
+       (box-decoration-break: clone · 다중 페이지 thead 반복). 이 빌더의 마크업(.print-sheet/.print-items thead/tr)은 그대로.
    v2.10.6: 상단 헤더(.print-top) 3블록 순서만 변경 — [번호(.print-seq) 왼쪽] · [QR+Code128(.print-qr) 가운데] · [주문서(.print-oid) 오른쪽]
        · order.seq_no 가 없으면 .print-seq 없이 [QR] · [주문서] 자연 배치(기존 호환)
    v2.10.5 (DB 014): 상단 헤더 오른쪽 빈 공간에 출고 회차 번호 초대형 표시 — .print-seq > .p-seq-no(52~56pt)

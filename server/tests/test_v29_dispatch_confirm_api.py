@@ -137,7 +137,7 @@ async def test_health_reports_confirm_required_and_auto_retry(settings, repo):
             r = await ac.get("/health")
             assert r.status_code == 200
             body = r.json()
-            assert body["version"] == "0.8.0"
+            assert body["version"] == "0.8.1"
             assert body["dispatch"]["dry_run"] is False
             assert body["dispatch"]["confirm_required"] is True
             assert body["dispatch"]["auto_retry_enabled"] is False
