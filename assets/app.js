@@ -27,6 +27,7 @@ import {
 } from './lib/bulklabel.js';
 import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
+import { sortPackCards } from './lib/packsort.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -1266,9 +1267,12 @@ async function reloadActiveTab() {
 async function loadPack() {
   // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
   try { await rpc('fc_auto_pair_scan', {}); } catch (e) {}
+  // v2.9.9: 먼저 피킹한 주문이 잘리지 않게 picked_at 오름차순(FIFO)으로 500장까지 읽는다
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
-    .order('ordered_at', { ascending: false }).limit(200);
+    .order('picked_at', { ascending: true, nullsFirst: false })
+    .order('stage_updated_at', { ascending: true, nullsFirst: false })
+    .order('order_id', { ascending: true }).limit(500);
   if (error) throw new Error(error.message);
   const list = (orders || []).filter(isPaidOrder);
   let pending = [];
@@ -1350,14 +1354,15 @@ function renderPack() {
     if (o.filter === 'grouped' && g.orders.length < 2) return;
     if (o.filter === 'verified' && !someVerified) return;
     if (!shipMatch(g.ship, g.orders)) return;
-    cards.push({ kind: 'group', ship: g.ship, links: g.links, orders: g.orders, someVerified, allVerified, ts: Math.max(...g.orders.map((x) => new Date(x.ordered_at || 0).getTime())) });
+    cards.push({ kind: 'group', ship: g.ship, links: g.links, orders: g.orders, someVerified, allVerified });
   });
   singles.forEach((ord) => {
     if (o.filter === 'grouped' || o.filter === 'verified') return;
     if (!shipMatch(null, [ord])) return;
-    cards.push({ kind: 'single', orders: [ord], links: [], ts: new Date(ord.ordered_at || 0).getTime() });
+    cards.push({ kind: 'single', orders: [ord], links: [] });
   });
-  cards.sort((a, b) => b.ts - a.ts);
+  // v2.9.9: 합쳐진 묶음만 맨 위(최근 합쳐진 순), 나머지는 먼저 찍은 순(FIFO) — assets/lib/packsort.js
+  cards = sortPackCards(cards);
 
   const wrap = $('#packList');
   if (!cards.length) {

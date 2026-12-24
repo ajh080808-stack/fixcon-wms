@@ -16,4 +16,5 @@ import './printsheet-test.mjs';
 import './siren-test.mjs';
 import './verify-panel-test.mjs';
 import './dispatch-async-test.mjs';
+import './packsort-test.mjs';
 console.log('ALL NODE TESTS PASSED');

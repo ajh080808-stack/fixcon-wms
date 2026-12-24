@@ -102,9 +102,9 @@ const unauthorized = new Error('로그인이 만료되었습니다'); unauthoriz
 assert.equal(isNetworkError(unauthorized), false, '401 must not be treated as network error');
 
 /* ---------- 3) 프론트 비동기 폴링 · 401 갱신 정적 검증 ---------- */
-assert.ok(cfg.includes("version: '2.9.8'"), 'config version 2.9.8');
-assert.ok(html.includes('assets/app.js?v=20261223l'), 'app.js cache busting l');
-assert.ok(html.includes('assets/styles.css?v=20261223l'), 'styles.css cache busting l');
+assert.ok(cfg.includes("version: '2.9.9'") || cfg.includes("version: '2.9.8'"), 'config version 2.9.8+');
+assert.ok(html.includes('assets/app.js?v=2026'), 'app.js cache busting');
+assert.ok(html.includes('assets/styles.css?v=2026'), 'styles.css cache busting');
 
 assert.ok(app.includes('const DISPATCH_POLL_MS = 1500;'), '1.5s polling interval');
 assert.ok(app.includes("'/wms/dispatch/jobs/' + jobId"), 'poll GET /wms/dispatch/jobs/{job_id}');
