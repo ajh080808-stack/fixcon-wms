@@ -69,6 +69,24 @@ assert.match(html, /pi-key">주소<\/span><span class="pi-val">\[10590\]/);
 assert.match(html, /pi-key">배송방식<\/span><span class="pi-val">로젠택배/);
 assert.match(html, /품목 수<\/span><span class="pi-val">2종 \/ 3개/);
 
+// ④-b v2.9.10: 연락처와 배송방식 위치 맞바꿈 — 1행 수령인 | 배송방식 · 2행(전폭) 주소 · 3행 연락처 | 품목 수
+const infoHtml = html.match(/<div class="print-info">([\s\S]*?)<\/div>\s*<div class="print-memo">/)[1];
+const piKeys = Array.from(infoHtml.matchAll(/<span class="pi-key">([^<]+)<\/span>/g)).map((m) => m[1]);
+assert.deepEqual(piKeys, ['수령인', '배송방식', '주소', '연락처', '품목 수'], '정보 표 행 순서: 수령인 < 배송방식 < 주소 < 연락처 < 품목 수');
+assert.ok(piKeys.indexOf('배송방식') < piKeys.indexOf('주소'), '배송방식이 주소 위(1행 오른쪽)');
+assert.ok(piKeys.indexOf('주소') < piKeys.indexOf('연락처'), '연락처가 주소 아래(3행 왼쪽)');
+const piRows = Array.from(infoHtml.matchAll(/<div class="pi-row([^"]*)">/g)).map((m) => m[0]);
+assert.equal(piRows.length, 5);
+assert.equal(piRows[0], '<div class="pi-row">');
+assert.equal(piRows[1], '<div class="pi-row">');
+assert.equal(piRows[2], '<div class="pi-row full">');
+assert.equal(piRows[3], '<div class="pi-row">');
+assert.equal(piRows[4], '<div class="pi-row">');
+// 연락처 행은 pi-em·pi-phone 클래스와 하이픈 포맷 그대로 유지
+assert.match(infoHtml, /<div class="pi-row"><span class="pi-key">연락처<\/span><span class="pi-val pi-em pi-phone">010-8374-0109<\/span><\/div>/);
+// 배송방식 행은 주소 바로 위, pi-em 아님
+assert.match(infoHtml, /<div class="pi-row"><span class="pi-key">배송방식<\/span><span class="pi-val">로젠택배<\/span><\/div><div class="pi-row full"><span class="pi-key">주소<\/span>/);
+
 // 기존 유지 항목(QR·Code128·배송메모·주문번호)
 assert.match(html, /stub-qr/);
 assert.match(html, /stub-code128/);

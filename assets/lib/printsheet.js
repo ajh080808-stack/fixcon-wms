@@ -1,4 +1,6 @@
 /* A4 주문서(인쇄) HTML 빌더 — 순수 함수 (node test/printsheet-test.mjs 로 검증)
+   v2.9.10: 정보 표에서 연락처와 배송방식의 위치를 서로 맞바꿈
+      1행 수령인 | 배송방식 · 2행(전폭) 주소 · 3행 연락처 | 품목 수
    v2.9.5:
      빈 여백(pi-spacer) 95mm | 사진 18mm | 품목·옵션 62mm | 수량 15mm = 190mm
         왼쪽 절반(0~95mm)은 통째로 빈 여백, 오른쪽 절반(95~190mm)에 사진 + 품목·옵션 + 수량 세 칸.
@@ -36,9 +38,9 @@ export function buildPrintSheetHtml(order, items, h) {
     '</div>' +
     '<div class="print-info">' +
       '<div class="pi-row"><span class="pi-key">수령인</span><span class="pi-val pi-em">' + esc(order.receiver_name || '') + '</span></div>' +
-      '<div class="pi-row"><span class="pi-key">연락처</span><span class="pi-val pi-em pi-phone">' + esc(formatPhoneKR(order.receiver_phone || '')) + '</span></div>' +
-      '<div class="pi-row full"><span class="pi-key">주소</span><span class="pi-val">' + esc((order.receiver_zip ? '[' + order.receiver_zip + '] ' : '') + (order.receiver_address || '')) + '</span></div>' +
       '<div class="pi-row"><span class="pi-key">배송방식</span><span class="pi-val">' + esc(carrierLabel(order.carrier_kind, order.carrier_name)) + '</span></div>' +
+      '<div class="pi-row full"><span class="pi-key">주소</span><span class="pi-val">' + esc((order.receiver_zip ? '[' + order.receiver_zip + '] ' : '') + (order.receiver_address || '')) + '</span></div>' +
+      '<div class="pi-row"><span class="pi-key">연락처</span><span class="pi-val pi-em pi-phone">' + esc(formatPhoneKR(order.receiver_phone || '')) + '</span></div>' +
       '<div class="pi-row"><span class="pi-key">품목 수</span><span class="pi-val">' + active.length + '종 / ' + fmtNum(active.reduce((a, it) => a + Math.max(0, (it.ordered_qty || 0) - (it.canceled_qty || 0)), 0)) + '개</span></div>' +
     '</div>' +
     '<div class="print-memo">배송메모: ' + esc(order.shipping_memo || '없음') + '</div>' +

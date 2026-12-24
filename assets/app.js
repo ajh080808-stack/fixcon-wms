@@ -28,6 +28,7 @@ import {
 import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
 import { sortPackCards } from './lib/packsort.js';
+import { buildPackRecipientHtml } from './lib/packrecipient.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -1392,7 +1393,7 @@ function packOrderRowHtml(ord, links, ship, hideNoTrack) {
         (ord.cancel_kind && !ord.cancel_ack_at ? '<span class="badge err">' + esc(cancelKindBadge(ord.cancel_kind)) + '</span>' : '') +
         (verified ? '<span class="badge ok">2차 검수 완료</span>' : '') +
       '</div>' +
-      '<div class="dim small">' + esc(ord.receiver_name || '') + ' · ' + esc(ord.receiver_phone || '') + (ord.receiver_address ? ' · ' + esc(ord.receiver_address) : '') + (ord.shipping_memo ? ' · 메모: ' + esc(ord.shipping_memo) : '') + '</div>' +
+      buildPackRecipientHtml(ord) +
       '<div class="ready-items">' + itemChips + '</div>' +
       '<div class="ready-actions">' +
         (ord.cancel_kind && !ord.cancel_ack_at ? '<button class="btn small danger" type="button" data-cancel-ack="' + esc(ord.order_id) + '" data-cancel-kind="' + esc(ord.cancel_kind) + '" data-cancel-sig="' + esc(ord.cancel_sig || '') + '" data-cancel-from="' + esc(ord.cancel_from_stage || '') + '">취소 확인</button>' : '') +
