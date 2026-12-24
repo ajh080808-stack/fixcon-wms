@@ -642,7 +642,7 @@ export function createLabelPrinter(deps) {
           (opt.preview ? '<span class="lv-preview-tag">도면 미리보기 · 기록 안 됨</span>' : '') + '</div>' +
         '<div class="lv-actions">' +
           (opt.lockBoundary ? '' : '<label class="lv-top-toggle" title="품목이 바뀌는 첫 칸에 구분(경계) 라벨을 넣습니다"><input type="checkbox" id="lvBoundaryTop" /> <span>경계 칸 포함</span></label>') +
-          (opt.nextLabel ? '<button class="btn" type="button" id="lvNext" title="' + esc(opt.nextLabel) + '">인쇄 완료 → 다음 배치 열기</button>' : '') +
+          (opt.nextLabel ? '<button class="btn" type="button" id="lvNext" title="' + esc(opt.nextLabel) + '">' + esc(opt.nextText || '인쇄 완료 → 다음 배치 열기') + '</button>' : '') +
           (opt.onConfirm ? '<button class="btn primary" type="button" id="lvConfirm">' + esc(opt.confirmText || '인쇄 완료 확인') + '</button>' : '') +
           '<button class="btn" type="button" id="lvPrint">' + (opt.preview ? '테스트 인쇄 / PDF' : '인쇄 / PDF') + '</button>' +
           '<button class="btn ghost on-dark icon-only" type="button" id="lvClose" aria-label="닫기">✕</button>' +
@@ -1318,7 +1318,7 @@ export function createLabelPrinter(deps) {
   /* open(rows, options)
      rows: [{serial_no, sku, name, product, option}]
      options: { preset, format, startSlot, title, onConfirm, confirmText, lockBoundary, boundary,
-                nextLabel, onNext, preview, onClose, onChange } */
+                nextLabel, nextText, onNext, preview, onClose, onChange } */
   function open(list, options) {
     if (!list || !list.length) { toast('인쇄할 고유번호가 없습니다', 'err'); return; }
     close();

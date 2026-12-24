@@ -930,6 +930,13 @@ body.label-open { overflow: hidden; }
 .pp-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 10px; }
 .pp-unit { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .pp-panel .panel-title .badge { margin-left: 6px; vertical-align: middle; }
+/* v2.10.1: 예비 스티커 대기 큐 — 권장 1회 안전 인쇄량 안내 · 한 번에 발급 + 인쇄 버튼 */
+.pp-safe-note { line-height: 1.55; }
+.pp-safe-note > div + div { margin-top: 2px; }
+.pp-safe-note .pp-safe-title { font-size: 13.5px; font-weight: 800; }
+.pp-queue-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 10px; }
+.pp-queue-bulk .btn { height: 38px; font-weight: 700; }
+.pp-queue-bulk #ppQueueBulkHint { min-width: 0; flex: 1 1 220px; line-height: 1.45; }
 
 /* 규격이 정해진 시트(아이라벨 CL923·880). 칸 위치를 도면 수치(mm)로 직접 계산해 절대 배치하고,
    화면 미리보기에서는 빈 칸까지 전체 칼선 도면을 보여 준다. 인쇄에서는 '재단선'을 켰을 때만 칼선이 찍힌다. */

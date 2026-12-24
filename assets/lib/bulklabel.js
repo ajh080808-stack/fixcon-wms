@@ -11,6 +11,7 @@
 
 import { deepestSelected, itemMatchesCategory } from './categories.js';
 import { matchesStockItem } from './search.js';
+import { matchesNamePrefix } from './nameprefix.js';
 
 export const BULK_WARN_OVER = 280;
 export const BULK_CONFIRM_OVER = 1000;
@@ -74,7 +75,8 @@ export function presetShortName(preset) {
   return String((preset && preset.label) || (preset && preset.id) || '아이라벨 880').replace(/\s*\(.*$/, '');
 }
 
-/* 대/중/소/세분류 + 검색 + "미부착 수량 있는 품목만" 필터. 재고 탭과 같은 규칙(categories.js · search.js).
+/* 대/중/소/세분류 + 이름 접두어((정) (카) …) + 검색 + "미부착 수량 있는 품목만" 필터.
+   재고 탭과 같은 규칙(categories.js · search.js)에 v2.10.1 접두어 구분(nameprefix.js)을 더한다.
    검색은 공용 스마트 검색(공백 토큰 순서 무관 + 띄어쓰기 무관) — SKU·품목명·상품명·옵션·모델·분류경로. */
 export function bulkFilterRows(stockView, filter, catIndex) {
   const f = filter || {};
@@ -82,6 +84,7 @@ export function bulkFilterRows(stockView, filter, catIndex) {
   const catSel = deepestSelected(f);
   return (stockView || []).filter((s) => {
     if (!itemMatchesCategory(s, catSel, catIndex)) return false;
+    if (!matchesNamePrefix(s, f.prefix)) return false;
     if (f.onlyUnlabeled && !((s.unlabeled_qty || 0) > 0)) return false;
     if (q && !matchesStockItem(s, q)) return false;
     return true;
@@ -321,4 +324,73 @@ export function newPreprintRequestKey(now, rand) {
   const t = now == null ? Date.now() : Number(now);
   const r = rand == null ? Math.random().toString(36).slice(2, 10) : String(rand);
   return 'pp-' + t.toString(36) + '-' + r;
+}
+
+/* =====================================================================
+   예비 스티커 대기 큐 — 한 번에 묶음 발급 + 인쇄 (v2.10.1)
+   - labels.js MAX_LABELS = 2000 이 브라우저 인쇄 미리보기의 1회 렌더링 한도다.
+   - 아이라벨 880(280칸)은 280매 배수라 7장 = 1,960매가 2,000매 안쪽의 최대 안전 묶음이다.
+     · 280매(1장) 모드: 최대 7품목 = 7장 = 1,960매
+     · 560매(2장) 모드: 최대 3품목 = 6장 = 1,680매 (4품목 = 8장 = 2,240매 > 2,000)
+     · 직접 입력 모드: 합계 1,960매 이하까지 한 묶음
+   - 묶음 하나는 fc_preprint_generate_batch RPC 1회(요청당 최대 2,800매·500품목)로 발급한다.
+     직접 입력 배치 하나가 1,960매를 넘으면 그 배치 1개만 그대로(<=2,800매, 기존 RPC 한도) 가져간다.
+   ===================================================================== */
+export const PP_SAFE_PRINT_MAX = 1960;   // 7 × 280 — 280의 배수이자 MAX_LABELS=2000 안쪽
+
+export const PP_SAFE_PRINT_SHEETS = 7;   // 아이라벨 880 기준 한 번에 최대 7장
+
+/* 대기(pending/failed) 배치들에서 앞에서부터 한 번에 발급·인쇄할 묶음을 고른다(순수 함수).
+   - 총합 <= maxQty(기본 1,960), 품목 수 <= maxItems(기본 500) 인 앞쪽 배치들을 차례로 모은다.
+   - 첫 배치 하나가 maxQty 를 넘으면(직접 입력 모드의 큰 배치) 그 배치 1개만 그대로 고른다(<=2,800 RPC 한도).
+   - 반환: { indices, batches, items:[{sku, qty}], total, qty, itemCount, pages, sheets } 또는 null.
+     items 는 포함된 배치들의 p_items 를 SKU 단위로 합산한 값(RPC p_items 로 그대로 보낸다). */
+export function takeNextPreprintChunk(batches, maxQty, maxItems) {
+  const capQty = Math.max(1, Math.floor(Number(maxQty) || PP_SAFE_PRINT_MAX));
+  const capItems = Math.max(1, Math.min(PP_MAX_BATCH_ITEMS, Math.floor(Number(maxItems) || PP_MAX_BATCH_ITEMS)));
+  const list = (batches || []).filter((b) => b && (b.status === 'pending' || b.status === 'failed'));
+  if (!list.length) return null;
+  const picked = [];
+  let total = 0;
+  let itemCount = 0;
+  for (const b of list) {
+    const bt = Math.max(0, Math.floor(Number(b.total) || 0));
+    const bi = Math.max(0, Math.floor(Number(b.itemCount) || (b.items || []).length || 0));
+    if (!picked.length) {
+      picked.push(b); total += bt; itemCount += bi;
+      if (bt > capQty) break; // 단일 초과 배치: 그 배치 하나만 그대로 가져간다
+      continue;
+    }
+    if (total + bt > capQty || itemCount + bi > capItems) break;
+    picked.push(b); total += bt; itemCount += bi;
+  }
+  const map = new Map();
+  picked.forEach((b) => (b.items || []).forEach((x) => {
+    if (!x || !x.sku) return;
+    const q = Math.max(0, Math.floor(Number(x.qty) || 0));
+    if (q > 0) map.set(x.sku, (map.get(x.sku) || 0) + q);
+  }));
+  const items = Array.from(map.entries()).map(([sku, qty]) => ({ sku, qty }));
+  const pages = Math.max(1, Math.ceil(total / PP_PER_SHEET));
+  return {
+    indices: picked.map((b) => b.index),
+    batches: picked,
+    items,
+    total,
+    qty: total,
+    itemCount,
+    pages,
+    sheets: pages
+  };
+}
+
+/* 묶음 발급용 결정론적 멱등 키 — 같은 묶음(같은 배치들의 requestKey)이면 항상 같은 키.
+   RPC 성공 후 응답을 놓치고 다시 눌러도 중복 발급되지 않는다. */
+export function preprintChunkRequestKey(batches) {
+  const list = batches || [];
+  const raw = list.map((b) => String((b && b.requestKey) || '')).join('|');
+  let h = 5381;
+  for (let i = 0; i < raw.length; i++) h = (((h << 5) + h) ^ raw.charCodeAt(i)) >>> 0;
+  const total = list.reduce((a, b) => a + (Math.floor(Number(b && b.total)) || 0), 0);
+  return 'ppc-' + h.toString(36) + '-' + list.length + '-' + total;
 }

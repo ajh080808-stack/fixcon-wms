@@ -42,3 +42,6 @@
   되돌린 주문은 원래 피킹 시각 자리 그대로 Tier 1 에 남는다(수정 없음, 코드 확인만).
 - `fc_pair_orders` / `fc_merge_into_shipment` / `fc_auto_pair_order` 는 주문을 합칠 때 `fc_shipment_orders` 에 새 행을 INSERT 하므로
   `linked_at = now()` 가 찍혀 그 묶음이 Tier 0 맨 위로 올라온다.
+
+## v2.10.1 메모 (현장 수정 요청 #16)
+- 2026-12-24 현장 요청 #16(`"피킹 후 상품포장 순서 변경 요청 밑에서부터 위로"`)으로 **Tier 1 일반 주문만 방향을 뒤집음**: `picked_at → stage_updated_at → ordered_at` **내림차순(DESC, LIFO)**, 동률 `order_id` DESC. 이제 방금 찍은 주문이 맨 위로 쌓이고 먼저 찍은 주문이 아래로 내려간다. Tier 0(합쳐진 묶음 최근 순 DESC)은 그대로. `loadPack()` 쿼리도 `.order('picked_at', { ascending: false, nullsFirst: false }).order('stage_updated_at', { ascending: false, nullsFirst: false }).order('order_id', { ascending: false }).limit(500)` 로 맞춤. 상세: `docs/V2_10_1_20261224.md`.

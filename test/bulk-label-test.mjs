@@ -3,9 +3,12 @@ import {
   BULK_WARN_OVER, BULK_CONFIRM_OVER, BULK_HARD_MAX, BULK_MAX_ITEMS,
   clampIssueQty, clampSplitQty, perPageFor, estimateBulkPages, presetShortName,
   bulkFilterRows, buildBulkIssueItems, bulkSummary, stockFilterToBulk, newBulkRequestKey,
-  splitBulkQueue, queueBatchToRpcItems, estimatePagesWithBoundary, BULK_SPLIT_OPTIONS, BULK_SPLIT_DEFAULT
+  splitBulkQueue, queueBatchToRpcItems, estimatePagesWithBoundary, BULK_SPLIT_OPTIONS, BULK_SPLIT_DEFAULT,
+  PP_SAFE_PRINT_MAX, PP_SAFE_PRINT_SHEETS, PP_PER_SHEET, takeNextPreprintChunk, preprintChunkRequestKey
 } from '../assets/lib/bulklabel.js';
-import { getPreset, buildLabelSequence, MAX_LABELS } from '../assets/lib/labels.js';
+import {
+  getPreset, buildLabelSequence, buildLabelPages, pageHeaderGroups, pageHeaderText, MAX_LABELS
+} from '../assets/lib/labels.js';
 import { buildCategoryIndex } from '../assets/lib/categories.js';
 
 // ---- 발급 매수 제한(0 ~ unlabeled_qty) ----
@@ -189,5 +192,203 @@ assert.ok(qHuge.length >= 40 && qHuge.length <= 42);
 assert.equal(estimatePagesWithBoundary(280, 1, p880, true), 2);
 assert.equal(estimatePagesWithBoundary(280, 1, p880, false), 1);
 assert.equal(q1000[0].pages, Math.ceil((900 + 2) / 280));
+
+// =====================================================================
+// v2.10.1: 예비 스티커 대기 큐 한 번에 묶음 발급 + 인쇄 (takeNextPreprintChunk)
+// =====================================================================
+assert.equal(MAX_LABELS, 2000, 'labels.js MAX_LABELS = 2000 (브라우저 인쇄 1회 한도)');
+assert.equal(PP_PER_SHEET, 280);
+assert.equal(PP_SAFE_PRINT_MAX, 1960, '7 × 280 = 1,960매 — 2,000 안쪽의 최대 안전 묶음');
+assert.equal(PP_SAFE_PRINT_SHEETS, 7);
+assert.ok(PP_SAFE_PRINT_MAX <= MAX_LABELS && PP_SAFE_PRINT_MAX % PP_PER_SHEET === 0);
+
+const ppBatch = (i, qty, sku) => ({
+  index: i, status: 'pending', items: [{ sku: sku || ('PP-' + String(i).padStart(3, '0')), qty }],
+  total: qty, itemCount: 1, pages: Math.ceil(qty / PP_PER_SHEET)
+});
+/* 배치 목록에서 묶음을 차례로 꺼내며 발급된 배치를 issued 로 바꿔 나간다 */
+function drainChunks(batches) {
+  const out = [];
+  for (let guard = 0; guard < 100; guard++) {
+    const c = takeNextPreprintChunk(batches);
+    if (!c) break;
+    out.push(c);
+    c.batches.forEach((b) => { b.status = 'issued'; });
+  }
+  return out;
+}
+
+// 280매(1장) 12개 → 7개(1,960매=7장) + 5개(1,400매=5장)
+{
+  const bs = Array.from({ length: 12 }, (_, i) => ppBatch(i + 1, 280));
+  const chunks = drainChunks(bs);
+  assert.equal(chunks.length, 2);
+  assert.deepEqual(chunks[0].indices, [1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(chunks[0].total, 1960);
+  assert.equal(chunks[0].pages, 7);
+  assert.equal(chunks[0].itemCount, 7);
+  assert.equal(chunks[0].items.length, 7);
+  assert.ok(chunks[0].items.every((x) => x.qty === 280));
+  assert.deepEqual(chunks[1].indices, [8, 9, 10, 11, 12]);
+  assert.equal(chunks[1].total, 1400);
+  assert.equal(chunks[1].pages, 5);
+}
+
+// 560매(2장) 5개 → 3개(1,680매=6장) + 2개(1,120매=4장)
+{
+  const bs = Array.from({ length: 5 }, (_, i) => ({ ...ppBatch(i + 1, 560), pages: 2 }));
+  const chunks = drainChunks(bs);
+  assert.equal(chunks.length, 2);
+  assert.deepEqual(chunks[0].indices, [1, 2, 3]);
+  assert.equal(chunks[0].total, 1680);
+  assert.equal(chunks[0].pages, 6);
+  assert.deepEqual(chunks[1].indices, [4, 5]);
+  assert.equal(chunks[1].total, 1120);
+  assert.equal(chunks[1].pages, 4);
+}
+
+// 직접 입력 경계: [600,600,600,600] → 3개 1,800매(7장) + 1개 600매 / [1000,1000,500] → 1000 + 1500
+{
+  const bs = Array.from({ length: 4 }, (_, i) => ({ ...ppBatch(i + 1, 600), pages: 3 }));
+  const chunks = drainChunks(bs);
+  assert.deepEqual(chunks.map((c) => c.total), [1800, 600]);
+  assert.equal(chunks[0].pages, 7);
+
+  const bs2 = [
+    { ...ppBatch(1, 1000), items: [{ sku: 'A', qty: 1000 }], pages: 4 },
+    { ...ppBatch(2, 1000), items: [{ sku: 'B', qty: 1000 }], pages: 4 },
+    { ...ppBatch(3, 500), items: [{ sku: 'C', qty: 500 }], pages: 2 }
+  ];
+  const c2 = drainChunks(bs2);
+  assert.deepEqual(c2.map((c) => c.total), [1000, 1500], '1000+1000=2000 > 1960 이므로 첫 묶음은 1000매만');
+  assert.deepEqual(c2[1].indices, [2, 3]);
+}
+
+// 단일 초과 배치(직접 입력 2,800매): 그 배치 하나만 그대로 <=2,800 RPC 한도 내로 가져간다
+{
+  const huge = { index: 1, status: 'pending', items: [{ sku: 'BIG', qty: 2800 }], total: 2800, itemCount: 1, pages: 10 };
+  const next = { ...ppBatch(2, 280) };
+  const c1 = takeNextPreprintChunk([huge, next]);
+  assert.deepEqual(c1.indices, [1]);
+  assert.equal(c1.total, 2800);
+  assert.equal(c1.pages, 10);
+  assert.deepEqual(c1.items, [{ sku: 'BIG', qty: 2800 }]);
+  huge.status = 'issued';
+  const c2 = takeNextPreprintChunk([huge, next]);
+  assert.deepEqual(c2.indices, [2]);
+  assert.equal(c2.total, 280);
+
+  // 초과 배치가 앞이 아니어도 순서를 지킨다: [500, 2800, 300] → [500] → [2800] → [300]
+  const a = { ...ppBatch(1, 500), items: [{ sku: 'A', qty: 500 }] };
+  const big = { ...ppBatch(2, 2800), items: [{ sku: 'BIG', qty: 2800 }], pages: 10 };
+  const c = { ...ppBatch(3, 300), items: [{ sku: 'C', qty: 300 }], pages: 2 };
+  const got = drainChunks([a, big, c]);
+  assert.deepEqual(got.map((x) => x.indices), [[1], [2], [3]]);
+  assert.deepEqual(got.map((x) => x.total), [500, 2800, 300]);
+}
+
+// p_items 합산: 같은 SKU 가 두 배치에 나뉘어 있어도 SKU 별로 합쳐 하나의 p_items 로
+{
+  const bs = [
+    { index: 1, status: 'pending', items: [{ sku: 'A', qty: 400 }, { sku: 'B', qty: 100 }], total: 500, itemCount: 2, pages: 2 },
+    { index: 2, status: 'pending', items: [{ sku: 'A', qty: 300 }, { sku: 'C', qty: 200 }], total: 500, itemCount: 2, pages: 2 }
+  ];
+  const c1 = takeNextPreprintChunk(bs);
+  assert.equal(c1.total, 1000);
+  assert.equal(c1.itemCount, 4);
+  assert.deepEqual(c1.items, [{ sku: 'A', qty: 700 }, { sku: 'B', qty: 100 }, { sku: 'C', qty: 200 }]);
+  assert.equal(c1.items.reduce((a, x) => a + x.qty, 0), 1000);
+}
+
+// failed 배치도 대기처럼 다시 묶음에 포함, issued/printed 는 제외
+{
+  const bs = [
+    { ...ppBatch(1, 280), status: 'printed' },
+    { ...ppBatch(2, 280), status: 'issued' },
+    { ...ppBatch(3, 280), status: 'failed' },
+    { ...ppBatch(4, 280), status: 'pending' }
+  ];
+  const c = takeNextPreprintChunk(bs);
+  assert.deepEqual(c.indices, [3, 4]);
+  assert.equal(c.total, 560);
+  assert.equal(takeNextPreprintChunk(bs.filter((b) => b.status === 'printed')), null);
+  assert.equal(takeNextPreprintChunk([]), null);
+  assert.equal(takeNextPreprintChunk(null), null);
+}
+
+// 품목 수 500 한도: 600배치(각 1품목 1매) → 500 + 100
+{
+  const bs = Array.from({ length: 600 }, (_, i) => ({ index: i + 1, status: 'pending', items: [{ sku: 'S' + i, qty: 1 }], total: 1, itemCount: 1, pages: 1 }));
+  const chunks = drainChunks(bs);
+  assert.deepEqual(chunks.map((c) => c.batches.length), [500, 100]);
+  assert.ok(chunks.every((c) => c.itemCount <= 500));
+}
+
+// 멱등 키: 같은 묶음이면 항상 같은 키, 묶음이 바뀌면 다른 키
+{
+  const bs = Array.from({ length: 7 }, (_, i) => ({ ...ppBatch(i + 1, 280), requestKey: 'pp-k' + i + '-abcd1234' }));
+  const k1 = preprintChunkRequestKey(bs);
+  const k2 = preprintChunkRequestKey(bs.map((b) => ({ ...b })));
+  assert.equal(k1, k2);
+  assert.ok(k1.length <= 120, 'RPC request_key 120자 제한 이내');
+  assert.ok(k1.startsWith('ppc-'));
+  assert.notEqual(k1, preprintChunkRequestKey(bs.slice(0, 6)));
+  assert.notEqual(k1, preprintChunkRequestKey(bs.slice().reverse()));
+}
+
+// =====================================================================
+// v2.10.1: 다품목 묶음 인쇄의 페이지별 상단 헤더 일치 검증 (labels.js)
+//   280매=1쪽 · 560매=2쪽이라 7품목(1,960매) 묶음은 7쪽, 각 쪽 헤더가 그 쪽 SKU 와 일치
+//   직접 입력(임의 수량)으로 한 쪽에 두 SKU 가 섞이면 'SKU 외 N품목 · 총 N칸' 으로 안전 표시
+// =====================================================================
+{
+  const p = p880;
+  // 280매 모드 7품목 = 1,960매
+  const rows280 = [];
+  for (let k = 0; k < 7; k++) {
+    const sku = 'PP-' + String(k + 1).padStart(3, '0');
+    for (let i = 0; i < 280; i++) rows280.push({ serial_no: 'FC' + (k * 280 + i), sku, name: sku + ' 품목명', product: sku + ' 품목명', option: '' });
+  }
+  const seq = buildLabelSequence(rows280, { boundary: false });
+  assert.equal(seq.length, 1960);
+  const pages = buildLabelPages(seq, p, 1);
+  assert.equal(pages.length, 7, '1,960매 = 7장');
+  pages.forEach((pg, i) => {
+    const g = pageHeaderGroups(pg.items);
+    const t = pageHeaderText(g);
+    assert.equal(g.length, 1, '쪽마다 한 SKU');
+    assert.equal(t.sku, 'PP-' + String(i + 1).padStart(3, '0'), '쪽 ' + (i + 1) + ' 헤더 SKU 일치');
+    assert.equal(pg.items.every((r) => r.sku === t.sku), true);
+    assert.equal(pg.items.length, 280);
+  });
+
+  // 560매 모드 3품목 = 1,680매 → 6쪽, 같은 SKU 가 두 쪽 연속
+  const rows560 = [];
+  for (let k = 0; k < 3; k++) {
+    const sku = 'PP-56X-' + (k + 1);
+    for (let i = 0; i < 560; i++) rows560.push({ serial_no: 'FC' + (k * 560 + i), sku, name: '품목 ' + (k + 1) });
+  }
+  const pages560 = buildLabelPages(buildLabelSequence(rows560, { boundary: false }), p, 1);
+  assert.equal(pages560.length, 6);
+  assert.deepEqual(pages560.map((pg) => pageHeaderText(pageHeaderGroups(pg.items)).sku), ['PP-56X-1', 'PP-56X-1', 'PP-56X-2', 'PP-56X-2', 'PP-56X-3', 'PP-56X-3']);
+
+  // 직접 입력 혼합: 400 + 200 → 3쪽(page2 는 두 SKU 혼합 → 'PP-D1 외 1품목 · 총 280칸')
+  const rowsDirect = [];
+  for (let i = 0; i < 400; i++) rowsDirect.push({ serial_no: 'FC' + i, sku: 'PP-D1', name: '혼합가' });
+  for (let i = 0; i < 200; i++) rowsDirect.push({ serial_no: 'FD' + i, sku: 'PP-D2', name: '혼합나' });
+  const pagesD = buildLabelPages(buildLabelSequence(rowsDirect, { boundary: false }), p, 1);
+  assert.equal(pagesD.length, 3);
+  assert.equal(pageHeaderText(pageHeaderGroups(pagesD[0].items)).sku, 'PP-D1');
+  const mix = pageHeaderText(pageHeaderGroups(pagesD[1].items));
+  assert.equal(mix.sku, 'PP-D1');
+  assert.ok(mix.name.startsWith('혼합가 외 1품목 · 총 280칸'), mix.name);
+  assert.equal(pageHeaderText(pageHeaderGroups(pagesD[2].items)).sku, 'PP-D2');
+  assert.equal(pageHeaderGroups(pagesD[2].items)[0].count, 40);
+
+  // MAX_LABELS=2000 상한: 2,000매 초과 행은 2,000매에서 잘린다(안전 묶음 1,960매는 여유)
+  const rowsOver = Array.from({ length: 2100 }, (_, i) => ({ serial_no: 'FC' + i, sku: 'S1', name: 'X' }));
+  assert.equal(buildLabelSequence(rowsOver, { boundary: false }).length, 2000);
+  assert.equal(buildLabelSequence(rows280, { boundary: false }).length, 1960);
+}
 
 console.log('bulk-label-test OK');

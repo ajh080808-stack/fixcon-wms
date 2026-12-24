@@ -23,8 +23,10 @@ import {
   splitBulkQueue, queueBatchToRpcItems, perPageFor,
   BULK_HARD_MAX, BULK_MAX_ITEMS, BULK_SPLIT_OPTIONS, BULK_SPLIT_DEFAULT, BULK_SPLIT_LABELS,
   PP_UNITS, PP_UNIT_DEFAULT, ppUnitInfo, clampPreprintQty, preprintFilterRows, preprintRowQty,
-  planPreprintBatches, buildPreprintQueueBatches, preprintSummary, newPreprintRequestKey
+  planPreprintBatches, buildPreprintQueueBatches, preprintSummary, newPreprintRequestKey,
+  PP_PER_SHEET, PP_SAFE_PRINT_MAX, PP_SAFE_PRINT_SHEETS, takeNextPreprintChunk, preprintChunkRequestKey
 } from './lib/bulklabel.js';
+import { listPrefixOptions, matchesNamePrefix } from './lib/nameprefix.js';
 import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
 import { sortPackCards } from './lib/packsort.js';
@@ -253,10 +255,10 @@ const state = {
   ready: { orders: [], items: [], links: [], shipments: new Map(), cancels: [], filter: 'all', search: '', selected: new Set(), handoff: {} },
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [] },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false },
-  in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '' },
+  in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
-  bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
-  preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', unit: PP_UNIT_DEFAULT, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
+  bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
+  preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', unit: PP_UNIT_DEFAULT, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
   req: { rows: [], filter: 'all', loaded: false, loading: false, busy: false, images: [], signed: {}, openCount: 0 },
   retCard: null, accounts: [], health: null,
@@ -751,6 +753,28 @@ function bindCategoryCascade(prefix, sel, onChange) {
       onChange();
     });
   }
+}
+/* v2.10.1: 이름 접두어((정) (정-인증) (카) …) 필터 선택상자 채우기.
+   baseRows = 카테고리·검색(·미부착만)까지 거르고 접두어만 빼고 본 목록.
+   - 기본 옵션 '구분 전체' + baseRows 에 실제 있는 접두어를 건수 내림차순으로
+   - 지금 고른 접두어가 더 이상 없으면 자동으로 전체('')로 되돌린다. */
+function renderPrefixSelect(elId, sel, baseRows) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const opts = listPrefixOptions(baseRows);
+  el.innerHTML = '<option value="">구분 전체</option>' + opts.map((o) =>
+    '<option value="' + esc(o.value) + '">' + esc(o.label) + ' · ' + fmtNum(o.count) + '개</option>').join('');
+  const want = sel.prefix || '';
+  el.value = want;
+  if (el.value !== want) { sel.prefix = ''; el.value = ''; }
+}
+function bindPrefixSelect(elId, sel, onChange) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.addEventListener('change', (e) => {
+    sel.prefix = e.target.value || '';
+    onChange();
+  });
 }
 function populateCategorySelects() {
   renderCategoryCascade('in', state.in);
@@ -1278,12 +1302,12 @@ async function reloadActiveTab() {
 async function loadPack() {
   // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
   try { await rpc('fc_auto_pair_scan', {}); } catch (e) {}
-  // v2.9.9: 먼저 피킹한 주문이 잘리지 않게 picked_at 오름차순(FIFO)으로 500장까지 읽는다
+  // v2.10.1: 방금 찍은 주문이 위로 오도록 내림차순(LIFO)으로 500장까지 읽는다(현장 수정 요청 #16)
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
-    .order('picked_at', { ascending: true, nullsFirst: false })
-    .order('stage_updated_at', { ascending: true, nullsFirst: false })
-    .order('order_id', { ascending: true }).limit(500);
+    .order('picked_at', { ascending: false, nullsFirst: false })
+    .order('stage_updated_at', { ascending: false, nullsFirst: false })
+    .order('order_id', { ascending: false }).limit(500);
   if (error) throw new Error(error.message);
   const list = (orders || []).filter(isPaidOrder);
   let pending = [];
@@ -1372,7 +1396,7 @@ function renderPack() {
     if (!shipMatch(null, [ord])) return;
     cards.push({ kind: 'single', orders: [ord], links: [] });
   });
-  // v2.9.9: 합쳐진 묶음만 맨 위(최근 합쳐진 순), 나머지는 먼저 찍은 순(FIFO) — assets/lib/packsort.js
+  // v2.10.1: 합쳐진 묶음만 맨 위(최근 합쳐진 순), 일반 주문은 방금 찍은 순(LIFO, 밑에서부터 위로) — assets/lib/packsort.js
   cards = sortPackCards(cards);
 
   const wrap = $('#packList');
@@ -2904,7 +2928,7 @@ async function loadInbound() {
   state.loaded.inbound = true;
   await Promise.all([loadInboundItems(), loadInboundRecent()]);
 }
-function inboundFiltered() {
+function inboundBaseRows() {
   const q = (state.in.search || '').trim().toLowerCase();
   const catSel = deepestSelected(state.in);
   return state.stockView.filter((s) => {
@@ -2913,9 +2937,14 @@ function inboundFiltered() {
     return true;
   }).sort((a, b) => a.sku.localeCompare(b.sku));
 }
+function inboundFiltered() {
+  return inboundBaseRows().filter((s) => matchesNamePrefix(s, state.in.prefix));
+}
 async function loadInboundItems() { state.in.page = 1; renderInboundItems(); }
 function renderInboundItems() {
-  const rows = inboundFiltered();
+  const base = inboundBaseRows();
+  renderPrefixSelect('inPrefix', state.in, base);
+  const rows = base.filter((s) => matchesNamePrefix(s, state.in.prefix));
   const pageSize = 30;
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
   state.in.page = Math.min(Math.max(1, state.in.page), pages);
@@ -3405,6 +3434,7 @@ function renderBulkLabels(opts) {
   const tbl = $('#bulkLabelTable');
   if (!tbl) return;
   if (o.sync) syncBulkFilterInputs();
+  renderPrefixSelect('bulkPrefix', state.bulk, bulkFilterRows(state.stockView, { ...state.bulk, prefix: '' }, state.catIndex));
   const rows = bulkFilteredRows();
   pruneBulkSelection(rows);
   const totalUnlabeled = rows.reduce((a, s) => a + (s.unlabeled_qty || 0), 0);
@@ -3826,6 +3856,7 @@ function renderPreprintTable(opts) {
   const tbl = $('#ppTable');
   if (!tbl) return;
   if (o.sync) syncPpFilterInputs();
+  renderPrefixSelect('ppPrefix', state.preprint, preprintFilterRows(state.stockView, { ...state.preprint, prefix: '' }, state.catIndex));
   const rows = ppFilteredRows();
   const unit = ppUnit();
   const sel = state.preprint.selected;
@@ -3883,11 +3914,36 @@ function ppPendingAfter(index) {
   const q = state.preprint.queue; if (!q) return null;
   return q.batches.find((x) => x.index > (index || 0) && (x.status === 'pending' || x.status === 'failed')) || null;
 }
+/* v2.10.1: 대기 큐 한 번에 발급 + 인쇄 버튼 · 안내 (최대 7장 = 1,960매씩 자동 묶음) */
+function ppPendingBatches(q) {
+  return ((q && q.batches) || []).filter((b) => b.status === 'pending' || b.status === 'failed');
+}
+function updatePreprintQueueBulkBar(q) {
+  const bar = $('#ppQueueBulkBar');
+  const btn = $('#btnPpQueueBulkIssue');
+  const hint = $('#ppQueueBulkHint');
+  if (!bar || !btn) return;
+  const chunk = takeNextPreprintChunk(q && q.batches);
+  if (!chunk) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const pend = ppPendingBatches(q);
+  const pendQty = pend.reduce((a, b) => a + (Math.floor(Number(b.total)) || 0), 0);
+  const moreCount = pend.length - chunk.batches.length;
+  btn.textContent = moreCount > 0
+    ? ('대기 큐 한 번에 발급 + 인쇄 (이번 묶음 ' + fmtNum(chunk.pages) + '장 · ' + fmtNum(chunk.total) + '매)')
+    : ('대기 큐 한 번에 발급 + 인쇄 (' + fmtNum(chunk.pages) + '장 · ' + fmtNum(chunk.total) + '매)');
+  btn.disabled = !!state.preprint.issuing;
+  if (hint) {
+    hint.textContent = moreCount > 0
+      ? ('대기 ' + fmtNum(pend.length) + '개 배치 · ' + fmtNum(pendQty) + '매 → 이번에 ' + fmtNum(chunk.batches.length) + '개 배치 ' + fmtNum(chunk.total) + '매(' + fmtNum(chunk.pages) + '장)를 한 번에 뽑고, 나머지 ' + fmtNum(moreCount) + '개 배치 ' + fmtNum(pendQty - chunk.total) + '매는 인쇄 완료 후 다음 묶음으로 이어집니다.')
+      : ('대기 ' + fmtNum(pend.length) + '개 배치 · ' + fmtNum(pendQty) + '매를 한 번에 발급하고 미리보기 한 번으로 인쇄합니다.');
+  }
+}
 function renderPreprintQueue() {
   const panel = $('#ppQueuePanel'); const list = $('#ppQueueList'); const pager = $('#ppQueuePager');
   if (!panel || !list) return;
   const q = state.preprint.queue;
-  if (!q || !Array.isArray(q.batches) || !q.batches.length) { panel.hidden = true; list.innerHTML = ''; if (pager) pager.innerHTML = ''; return; }
+  if (!q || !Array.isArray(q.batches) || !q.batches.length) { panel.hidden = true; list.innerHTML = ''; if (pager) pager.innerHTML = ''; updatePreprintQueueBulkBar(null); return; }
   panel.hidden = false;
   const total = q.batches.length;
   const done = q.batches.filter((b) => b.status === 'printed').length;
@@ -3899,8 +3955,9 @@ function renderPreprintQueue() {
   if (hint) {
     hint.hidden = false;
     if (done === total) hint.textContent = '예비 스티커 큐를 모두 마쳤습니다. 이미 발급된 예비 스티커는 [최근 라벨 배치]에서 페이지를 골라 다시 뽑거나, 피킹 화면에서 그 고유번호를 스캔해 바로 쓸 수 있습니다.';
-    else hint.textContent = '대기 중인 배치는 아직 발급하지 않았습니다(DB 쓰기 0). [이 배치 발급 + 미리보기]를 누르면 그 배치만 발급되고(최대 2,800매·500품목) 상단 품목 헤더가 들어간 라벨 미리보기가 열립니다. 미리보기 위 [인쇄 완료 → 다음 배치 열기]로 이어서 진행하세요.';
+    else hint.textContent = '대기 중인 배치는 아직 발급하지 않았습니다(DB 쓰기 0). 위 [대기 큐 한 번에 발급 + 인쇄]를 누르면 최대 7장(1,960매)씩 묶어 한 번에 발급하고 미리보기를 엽니다. 품목 1개만 뽑으려면 카드의 [이 배치 발급 + 미리보기]를 누르세요(배치당 최대 2,800매·500품목).';
   }
+  updatePreprintQueueBulkBar(q);
   const pages = Math.max(1, Math.ceil(total / PP_QUEUE_PAGE_SIZE));
   state.preprint.queuePage = Math.min(Math.max(1, state.preprint.queuePage || 1), pages);
   const start = (state.preprint.queuePage - 1) * PP_QUEUE_PAGE_SIZE;
@@ -3939,10 +3996,11 @@ async function syncPreprintQueueStatuses() {
     const { data } = await sb.from('fc_label_batches').select('batch_id,status').in('batch_id', ids);
     let changed = false;
     (data || []).forEach((row) => {
-      const b = q.batches.find((x) => Number(x.batchId) === Number(row.batch_id));
-      if (!b) return;
-      if ((row.status === 'PRINTED' || row.status === 'ATTACHED') && b.status !== 'printed') { b.status = 'printed'; b.error = ''; changed = true; }
-      else if (row.status === 'CREATED' && b.status === 'pending') { b.status = 'issued'; changed = true; }
+      q.batches.forEach((b) => {
+        if (b.batchId == null || Number(b.batchId) !== Number(row.batch_id)) return;
+        if ((row.status === 'PRINTED' || row.status === 'ATTACHED') && b.status !== 'printed') { b.status = 'printed'; b.error = ''; changed = true; }
+        else if (row.status === 'CREATED' && b.status === 'pending') { b.status = 'issued'; changed = true; }
+      });
     });
     if (changed) { savePreprintQueue(); renderPreprintQueue(); }
   } catch (e) {}
@@ -3965,6 +4023,106 @@ async function confirmPreprintQueueBatch(b) {
   renderPreprintQueue();
   if (state.loaded.labels) { await loadBatches().catch(() => {}); }
   return true;
+}
+/* v2.10.1: 묶음 발급된 대기 큐 배치들(같은 DB 배치 #batchId 를 공유하는 카드들) */
+function ppChunkMembers(q, batchId) {
+  if (!q || batchId == null) return [];
+  return q.batches.filter((x) => x.batchId != null && Number(x.batchId) === Number(batchId) && (x.status === 'issued' || x.status === 'printed'));
+}
+function ppChunkInfo(members) {
+  const total = members.reduce((a, b) => a + (Math.floor(Number(b.total)) || 0), 0);
+  const skus = new Set();
+  members.forEach((b) => (b.items || []).forEach((x) => { if (x && x.sku) skus.add(x.sku); }));
+  return { count: members.length, total, pages: Math.max(1, Math.ceil(total / PP_PER_SHEET)), itemCount: skus.size };
+}
+async function confirmPreprintChunk(members, batchId) {
+  const q = state.preprint.queue;
+  if (!q || !members || !members.length || batchId == null) return true;
+  const pending = members.filter((b) => b.status !== 'printed');
+  if (!pending.length) return true;
+  await rpc('fc_label_batch_confirm', { p_batch_id: batchId });
+  pending.forEach((b) => { b.status = 'printed'; b.error = ''; });
+  savePreprintQueue();
+  const info = ppChunkInfo(members);
+  const remaining = ppPendingBatches(q);
+  const remainQty = remaining.reduce((a, b) => a + (Math.floor(Number(b.total)) || 0), 0);
+  toast(remaining.length
+    ? ('예비 스티커 묶음 ' + fmtNum(info.count) + '개 배치(' + fmtNum(info.total) + '매) 인쇄 완료 · 다음 묶음 ' + fmtNum(remaining.length) + '개 배치 ' + fmtNum(remainQty) + '매 대기')
+    : ('예비 스티커 큐를 모두 마쳤습니다 · 배치 ' + q.batches.length + '개 인쇄 완료'), 'ok', 3400);
+  renderPreprintQueue();
+  if (state.loaded.labels) { await loadBatches().catch(() => {}); }
+  return true;
+}
+function openPreprintChunkPrinter(members, batchId, rows) {
+  const q = state.preprint.queue;
+  if (!q) return;
+  const info = ppChunkInfo(members);
+  const next = takeNextPreprintChunk(q.batches);
+  const nextLabel = next ? ('다음 묶음 · ' + fmtNum(next.batches.length) + '개 배치 · ' + fmtNum(next.total) + '매 (' + fmtNum(next.pages) + '장)') : '';
+  printer.open(rows, {
+    preset: 'ILABEL880', format: 'qr', startSlot: 1,
+    title: '예비 스티커 묶음 · ' + fmtNum(info.count) + '개 배치 · ' + fmtNum(info.total) + '매 (' + fmtNum(info.pages) + '장, 배치 #' + batchId + ')',
+    confirmText: '인쇄 완료 확인',
+    boundary: false, pageHeader: true,
+    nextLabel: next ? nextLabel : '',
+    nextText: '인쇄 완료 → 다음 묶음 열기',
+    onNext: next ? async () => {
+      await confirmPreprintChunk(members, batchId);
+      const ok = await actPreprintQueueBulkIssue();
+      return ok === false ? false : true;
+    } : null,
+    onConfirm: async () => { await confirmPreprintChunk(members, batchId); }
+  });
+}
+async function actPreprintQueueBulkIssue() {
+  if (state.preprint.issuing) return false;
+  const q = state.preprint.queue;
+  if (!q || !Array.isArray(q.batches)) return false;
+  const chunk = takeNextPreprintChunk(q.batches);
+  if (!chunk) { toast('한 번에 발급할 대기 배치가 없습니다', 'err'); return false; }
+  state.preprint.issuing = true;
+  renderPreprintQueue();
+  const st = $('#ppStatus');
+  if (st) st.textContent = '예비 스티커 묶음 ' + chunk.batches.length + '개 배치 발급 중… ' + fmtNum(chunk.total) + '매 (' + fmtNum(chunk.pages) + '장)';
+  try {
+    chunk.batches.forEach((b) => { if (!b.requestKey) b.requestKey = newPreprintRequestKey(); });
+    const chunkKey = preprintChunkRequestKey(chunk.batches);
+    const res = await rpc('fc_preprint_generate_batch', {
+      p_items: chunk.items, p_preset: 'ILABEL880', p_start_cell: 1,
+      p_note: '예비 스티커 묶음 ' + chunk.itemCount + '품목 ' + chunk.total + '매 (' + chunk.batches.length + '개 배치 일괄)',
+      p_request_key: chunkKey
+    });
+    const batchId = Number(res.batch_id);
+    chunk.batches.forEach((b) => {
+      b.batchId = batchId;
+      b.status = 'issued';
+      b.error = '';
+      b.qtyIssued = Math.floor(Number(b.total)) || 0;
+    });
+    savePreprintQueue();
+    playOk();
+    state.preprint.issuing = false;
+    if (state.loaded.labels) { await loadBatches().catch(() => {}); }
+    renderPreprintQueue();
+    const printRows = ppRowsFromResult(res);
+    state.preprint.queueRows = state.preprint.queueRows || {};
+    state.preprint.queueRows[batchId] = printRows;
+    if (st) st.textContent = '배치 #' + res.batch_id + ' · 예비 스티커 ' + fmtNum(chunk.total) + '매(' + chunk.batches.length + '개 배치 · ' + chunk.pages + '장) 발급 완료' + (res.idempotent ? ' (기존 배치)' : '') + ' — 재고 수량은 그대로입니다';
+    toast('예비 스티커 묶음 ' + chunk.batches.length + '개 배치 · ' + fmtNum(chunk.total) + '매(' + chunk.pages + '장) 발급 완료 · 배치 #' + res.batch_id, 'ok', 3400);
+    openPreprintChunkPrinter(chunk.batches, batchId, printRows);
+    return true;
+  } catch (err) {
+    playErr();
+    state.preprint.issuing = false;
+    chunk.batches.forEach((b) => {
+      if (b.status === 'pending' || b.status === 'failed') { b.status = 'failed'; b.error = (err && err.message) || '발급에 실패했습니다'; }
+    });
+    savePreprintQueue();
+    if (st) st.textContent = '';
+    renderPreprintQueue();
+    toast('예비 스티커 묶음 발급 실패: ' + ((err && err.message) || '발급에 실패했습니다'), 'err', 4200);
+    return false;
+  }
 }
 function openPreprintBatchPrinter(b, rows) {
   const q = state.preprint.queue;
@@ -4051,8 +4209,17 @@ async function openPreprintBatch(idx) {
     state.preprint.issuing = false;
     renderPreprintQueue();
     if (!rows.length) { toast('배치 #' + b.batchId + '의 예비 스티커가 없습니다', 'err'); return; }
+    const members = ppChunkMembers(q, b.batchId);
     if (b.status === 'issued') {
-      openPreprintBatchPrinter(b, rows);
+      if (members.length > 1) openPreprintChunkPrinter(members, b.batchId, rows);
+      else openPreprintBatchPrinter(b, rows);
+    } else if (members.length > 1) {
+      const info = ppChunkInfo(members);
+      printer.open(rows, {
+        preset: 'ILABEL880', format: 'qr', startSlot: 1,
+        title: '예비 스티커 묶음 #' + b.batchId + ' 다시 인쇄 · 페이지 선택 (' + fmtNum(info.count) + '개 배치 · ' + fmtNum(info.total) + '매)',
+        boundary: false, pageHeader: true
+      });
     } else {
       printer.open(rows, {
         preset: 'ILABEL880', format: 'qr', startSlot: 1,
@@ -5081,6 +5248,7 @@ function bindStaticEvents() {
   // ---- 5. 입고·라벨 ----
   $('#inboundSubtabs').addEventListener('click', (e) => { const b = e.target.closest('.subtab'); if (b) setInboundSubtab(b.dataset.subtab); });
   bindCategoryCascade('in', state.in, () => { state.in.page = 1; renderInboundItems(); });
+  bindPrefixSelect('inPrefix', state.in, () => { state.in.page = 1; renderInboundItems(); });
   $('#inSearch').addEventListener('input', debounce((e) => { state.in.search = e.target.value; state.in.page = 1; renderInboundItems(); }, 200));
   $('#inItemTable').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-in-sku]'); if (!tr) return;
@@ -5140,6 +5308,7 @@ function bindStaticEvents() {
 
   // ---- 재고 일괄 라벨 발급·인쇄 ----
   bindCategoryCascade('bulk', state.bulk, () => { state.bulk.page = 1; renderBulkLabels(); });
+  bindPrefixSelect('bulkPrefix', state.bulk, () => { state.bulk.page = 1; renderBulkLabels(); });
   bindSmartSearch('#bulkSearch', '#bulkSearchClear', (v) => { state.bulk.search = v; state.bulk.page = 1; renderBulkLabels(); });
   $('#bulkOnlyUnlabeled').addEventListener('change', (e) => { state.bulk.onlyUnlabeled = e.target.checked; state.bulk.page = 1; renderBulkLabels(); });
   $('#lblPreset').addEventListener('change', () => updateBulkSummary());
@@ -5248,6 +5417,7 @@ function bindStaticEvents() {
 
   // ---- 예비 스티커 발급·인쇄 (PREPRINTED · 재고 수량 무변경) ----
   bindCategoryCascade('pp', state.preprint, () => { state.preprint.page = 1; renderPreprintTable(); });
+  bindPrefixSelect('ppPrefix', state.preprint, () => { state.preprint.page = 1; renderPreprintTable(); });
   {
     const u = $('#ppUnit');
     if (u && !u.options.length) u.innerHTML = PP_UNITS.map((x) => '<option value="' + x.id + '">' + esc(x.label) + '</option>').join('');
@@ -5282,6 +5452,7 @@ function bindStaticEvents() {
     updatePpSummary();
   });
   $('#btnPpQueue').addEventListener('click', actPreprintQueueBuild);
+  $('#btnPpQueueBulkIssue').addEventListener('click', actPreprintQueueBulkIssue);
   $('#btnPpQueueClear').addEventListener('click', () => {
     const q = state.preprint.queue; if (!q) return;
     if (!confirm('예비 스티커 인쇄 대기 큐를 비울까요?\n이미 발급된 예비 스티커와 [최근 라벨 배치] 기록은 그대로 남습니다.')) return;
@@ -5308,6 +5479,7 @@ function bindStaticEvents() {
     const b = stockFilterToBulk(state.stock);
     state.bulk.cat1 = b.cat1; state.bulk.cat2 = b.cat2; state.bulk.cat3 = b.cat3; state.bulk.cat4 = b.cat4;
     state.bulk.search = b.search;
+    state.bulk.prefix = '';
     state.bulk.onlyUnlabeled = true;
     state.bulk.page = 1;
     state.bulk.selected.clear();

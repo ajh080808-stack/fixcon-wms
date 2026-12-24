@@ -1,13 +1,15 @@
 /* 상품 포장(PACKED 대기 = PICKED) 카드 정렬 — 순수 함수 (node test/packsort-test.mjs 로 검증)
    v2.9.9: 1차 피킹을 "먼저 찍은 순(FIFO)"으로 보여 주고, 추가 주문이 합쳐진 묶음만 맨 위로 올린다.
+   v2.10.1 (현장 수정 요청 #16 · 윤민주 "밑에서부터 위로"): 일반 주문을 방금 찍은 순(LIFO)으로 뒤집는다.
+     피킹하면 새 주문서가 맨 위에 쌓이고, 먼저 찍은 주문은 아래로 내려간다(밑에서부터 위로 쌓이는 순서).
    - Tier 0 (합쳐진 묶음): kind === 'group' && orders.length >= 2
-       · 가장 최근에 합쳐진 시각 내림차순(DESC)
+       · 가장 최근에 합쳐진 시각 내림차순(DESC) — 변경 없음
        · 합쳐진 시각 = max(links.linked_at, orders.picked_at || stage_updated_at || ordered_at)
        · fc_shipments.updated_at 은 송장 입력 등에서도 바뀌므로 넣지 않는다(합쳐질 때만 위로)
        · 동률: shipment_id DESC
    - Tier 1 (일반): 단건(kind === 'single') + 1장짜리 송장 패키지(kind === 'group' && orders.length === 1)
-       · 먼저 찍은 시각(picked_at || stage_updated_at || ordered_at) 오름차순(ASC)
-       · 동률: order_id ASC
+       · 방금 찍은 시각(picked_at || stage_updated_at || ordered_at) 내림차순(DESC, LIFO)
+       · 동률: order_id DESC
    입력 카드는 renderPack() 이 만드는 { kind, ship, links, orders } 모양 그대로다. */
 
 function toMs(v) {
@@ -50,6 +52,12 @@ function cmpIdsAsc(a, b) {
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
+function cmpIdsDesc(a, b) {
+  const sa = String(a == null ? '' : a);
+  const sb = String(b == null ? '' : b);
+  return sa < sb ? 1 : sa > sb ? -1 : 0;
+}
+
 function numId(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -73,7 +81,7 @@ export function comparePackCards(a, b) {
     return numId(b && b.ship && b.ship.shipment_id) - numId(a && a.ship && a.ship.shipment_id);
   }
 
-  // Tier 1: 먼저 찍은 시각 ASC (시각 없음은 뒤로) → order_id ASC
+  // Tier 1 (v2.10.1): 방금 찍은 시각 DESC (LIFO — 방금 찍은 게 위, 시각 없음은 뒤로) → order_id DESC
   const oa = a && a.orders && a.orders[0];
   const ob = b && b.orders && b.orders[0];
   const pa = pickSortTimeMs(oa);
@@ -81,9 +89,9 @@ export function comparePackCards(a, b) {
   if (pa !== pb) {
     if (pa == null) return 1;
     if (pb == null) return -1;
-    return pa - pb;
+    return pb - pa;
   }
-  return cmpIdsAsc(oa && oa.order_id, ob && ob.order_id);
+  return cmpIdsDesc(oa && oa.order_id, ob && ob.order_id);
 }
 
 /* 카드 배열을 정렬한 새 배열을 돌려준다(원본 불변) */

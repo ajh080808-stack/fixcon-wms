@@ -5,6 +5,7 @@ import './labels-test.mjs';
 import './parse-test.mjs';
 import './tour-test.mjs';
 import './categories-test.mjs';
+import './nameprefix-test.mjs';
 import './cancel-test.mjs';
 import './scanner-test.mjs';
 import './bulk-label-test.mjs';
