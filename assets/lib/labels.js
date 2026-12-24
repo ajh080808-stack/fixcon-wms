@@ -54,7 +54,8 @@ const DEFAULT_SET = {
   cutline: false,
   boundary: true,
   pageHeader: false,
-  startSlot: 1
+  startSlot: 1,
+  singleCellBoundary: false
 };
 
 function esc(v) {
@@ -327,13 +328,17 @@ function planBoundaryContinuation(base, cellW, cellH) {
 
 /* 경계 라벨 도면 계획.
    item: { sku, name, product, option, count }
-   opts: { w, h, gapX, canMerge }  (canMerge=false 이면 행 끝이라 가로 2칸 병합 대신 1/2·2/2 이어쓰기)
+   opts: { w, h, gapX, canMerge, singleCell }
+     - canMerge=false 이면 행 끝이라 가로 2칸 병합 대신 1/2·2/2 이어쓰기
+     - singleCell=true(v2.10.2) 이면 긴 품목명이어도 병합·이어쓰기를 하지 않고 항상 정확히 1칸만 차지한다
+       (노란 구분 칸 1칸 + 스티커 279매 = 280칸 1장 / 1칸 + 559매 = 560칸 2장)
    반환: span 1(single) / span 2(merge=인접 2칸 가로 병합, continue=1/2·2/2 이어쓰기) + 글자 크기(pt)·줄 수. */
 export function planBoundaryLabel(item, opts) {
   const cellW = num(opts && opts.w, 12);
   const cellH = num(opts && opts.h, 12);
   const gapX = num(opts && opts.gapX, 2);
-  const canMerge = !(opts && opts.canMerge === false);
+  const singleCell = !!(opts && opts.singleCell);
+  const canMerge = !singleCell && !(opts && opts.canMerge === false);
   const name = boundaryNameText(item);
   const sku = String((item && item.sku) || '');
   const count = Math.max(0, Math.floor(num(item && item.count, 0)));
@@ -351,6 +356,16 @@ export function planBoundaryLabel(item, opts) {
         lines, name, sku, count: count, countText, widthMm: cellW, innerH
       };
     }
+  }
+  if (singleCell) {
+    // singleCellBoundary: 무조건 1칸 고정(넘치면 fitBoundaries 가 글자 크기를 줄인다)
+    const namePt = 3.2;
+    const ph = bdMetrics(namePt);
+    return {
+      span: 1, mode: 'single', namePt, skuPt: fitSkuPt(sku, ph.skuPt, inner1), countPt: ph.countPt, tagPt: ph.tagPt,
+      lines: Math.max(1, estimateWrapLines(name, namePt, inner1)), name, sku, count: count, countText,
+      widthMm: cellW, innerH, overflow: true, singleCell: true
+    };
   }
   if (canMerge) {
     const mergedW = cellW * 2 + gapX;
@@ -384,10 +399,12 @@ export function planBoundaryLabel(item, opts) {
   };
 }
 
-/* 경계 라벨이 2칸을 쓰면 시퀀스에 두 번째 칸을 끼워 넣는다(merge 는 빈 covered 칸, continue 는 1/2·2/2 칸). */
-export function layoutExactSequence(sequence, preset, startSlot) {
+/* 경계 라벨이 2칸을 쓰면 시퀀스에 두 번째 칸을 끼워 넣는다(merge 는 빈 covered 칸, continue 는 1/2·2/2 칸).
+   opts.singleCellBoundary=true 이면(또는 품목에 singleCellBoundary 표시가 있으면) 경계 칸이 항상 딱 1칸만 차지한다. */
+export function layoutExactSequence(sequence, preset, startSlot, opts) {
   const list = sequence || [];
   if (!preset || !preset.exact) return list.slice();
+  const forceSingleAll = !!(opts && opts.singleCellBoundary);
   const per = Math.max(1, preset.cols * preset.rows);
   const startOff = clampStartSlot(startSlot, per) - 1;
   const out = [];
@@ -396,17 +413,21 @@ export function layoutExactSequence(sequence, preset, startSlot) {
     if (!item || !item.boundary) { out.push(item); slotAbs += 1; continue; }
     const cellIdx = slotAbs % per;
     const col = cellIdx % preset.cols;
-    const plan = planBoundaryLabel(item, { w: preset.cellW, h: preset.cellH, gapX: preset.gapX, canMerge: col < preset.cols - 1 });
-    if (plan.span === 2 && plan.mode === 'merge') {
+    const single = forceSingleAll || !!item.singleCellBoundary;
+    const plan = planBoundaryLabel(item, {
+      w: preset.cellW, h: preset.cellH, gapX: preset.gapX,
+      canMerge: !single && col < preset.cols - 1, singleCell: single
+    });
+    if (!single && plan.span === 2 && plan.mode === 'merge') {
       out.push(Object.assign({}, item, { boundarySpan: 2, boundaryMode: 'merge', boundaryPlan: plan }));
       out.push({ boundaryCovered: true, sku: item.sku || '' });
       slotAbs += 2;
-    } else if (plan.span === 2 && plan.mode === 'continue') {
+    } else if (!single && plan.span === 2 && plan.mode === 'continue') {
       out.push(Object.assign({}, item, { boundarySpan: 2, boundaryMode: 'continue', boundaryPart: 1, boundaryPlan: plan }));
       out.push(Object.assign({}, item, { boundarySpan: 2, boundaryMode: 'continue', boundaryPart: 2, boundaryPlan: plan }));
       slotAbs += 2;
     } else {
-      out.push(Object.assign({}, item, { boundaryPlan: plan }));
+      out.push(Object.assign({}, item, { boundarySpan: 1, boundaryMode: 'single', boundaryPlan: plan }));
       slotAbs += 1;
     }
   }
@@ -534,9 +555,11 @@ export function exactQrPlan(size, opts) {
 }
 
 /* 라벨 순서 만들기. boundary=true 이면 SKU 가 바뀌는 첫 자리에 '품목 경계 구분 라벨' 한 칸을 끼운다.
+   singleCellBoundary=true 이면 그 경계 칸이 항상 정확히 1칸만 쓰도록 표시한다(예비 스티커 279매 = 1+279 = 280칸).
    상한(MAX_LABELS=2000)은 구분 라벨 칸을 뺀 실제 라벨 수 기준이라, 구분 칸이 끼어도 마지막 라벨이 잘리지 않는다. */
 export function buildLabelSequence(rows, opts) {
   const withBoundary = !!(opts && opts.boundary);
+  const singleCellBoundary = !!(opts && opts.singleCellBoundary);
   const maxLabels = Math.max(1, Math.floor(Number(opts && opts.maxLabels) || MAX_LABELS));
   const list = (rows || []).filter((r) => r && r.serial_no);
   const out = [];
@@ -556,7 +579,8 @@ export function buildLabelSequence(rows, opts) {
       groupStartIdx = out.length;
       out.push({
         boundary: true, sku, count: 0, name: r.name || '',
-        product: r.product || '', option: r.option || ''
+        product: r.product || '', option: r.option || '',
+        ...(singleCellBoundary ? { singleCellBoundary: true } : {})
       });
       prevSku = sku;
     }
@@ -566,6 +590,33 @@ export function buildLabelSequence(rows, opts) {
   }
   flushCount();
   return out;
+}
+
+/* v2.10.2: 노란 구분 칸 밀림 경고.
+   boundary 가 켜진 상태에서 preset.exact(예: 아이라벨 880 = 280칸)의 어떤 SKU 묶음 스티커 수가
+   칸 수의 배수(280, 560 …)면 구분 칸 1개 때문에 그 SKU 이후가 1칸씩 밀리므로 경고를 돌려준다.
+   279매/559매(경계 칸 포함 발급)는 배수가 아니라 경고가 없다. */
+export function boundaryShiftGroups(sequence, preset) {
+  if (!preset || !preset.exact) return [];
+  const per = Math.max(1, preset.cols * preset.rows);
+  const counts = new Map();
+  (sequence || []).forEach((r) => {
+    if (!r || r.boundary || r.boundaryCovered) return;
+    const sku = String(r.sku || '').trim();
+    if (!sku) return;
+    counts.set(sku, (counts.get(sku) || 0) + 1);
+  });
+  return Array.from(counts.entries())
+    .filter(([, count]) => count > 0 && count % per === 0)
+    .map(([sku, count]) => ({ sku, count }));
+}
+
+export function boundaryShiftWarning(sequence, preset, boundaryOn) {
+  if (!boundaryOn) return '';
+  const groups = boundaryShiftGroups(sequence, preset);
+  if (!groups.length) return '';
+  const per = Math.max(1, preset.cols * preset.rows);
+  return '⚠️ 이미 ' + per + '매 단위로 발급된 배치라 노란 구분 칸을 켜면 1칸씩 밀려요. 새 발급 때 [노란 구분 칸 포함](' + (per - 1) + '매)으로 뽑거나, 구분 칸을 꺼 주세요.';
 }
 
 /* sequence → 쪽 배열. exact 는 시작 칸(0-based)을 반영, roll 은 1매=1쪽 */
@@ -681,6 +732,7 @@ export function createLabelPrinter(deps) {
             (opt.lockBoundary ? '' : '<label class="lv-check"><input type="checkbox" id="lvBoundary" /> 품목 경계 구분 라벨</label>') +
           '</div>' +
           '<div class="lv-group"><div class="lv-total" id="lvTotal"></div></div>' +
+          '<div class="lv-boundary-warn" id="lvBoundaryWarn" role="status" hidden></div>' +
           '<div class="lv-group" id="lvTocGroup">' +
             '<div class="lv-row"><div class="lv-label">품목 목차 (화면 전용)</div><span class="dim small" id="lvTocCount"></span></div>' +
             '<div class="lv-toc" id="lvToc"></div>' +
@@ -698,7 +750,7 @@ export function createLabelPrinter(deps) {
   function $(sel) { return root.querySelector(sel); }
 
   function snapshot() {
-    return { preset: state.preset, startSlot: state.startSlot, format: state.format, boundary: !!state.boundary, pageHeader: !!state.pageHeader, preview: !!opt.preview };
+    return { preset: state.preset, startSlot: state.startSlot, format: state.format, boundary: !!state.boundary, singleCellBoundary: !!state.singleCellBoundary, pageHeader: !!state.pageHeader, preview: !!opt.preview };
   }
   function notifyChange() {
     if (opt && typeof opt.onChange === 'function') { try { opt.onChange(snapshot()); } catch (e) {} }
@@ -1221,8 +1273,8 @@ export function createLabelPrinter(deps) {
   function render() {
     if (!root) return;
     const p = preset();
-    const baseSeq = buildLabelSequence(rows, { boundary: state.boundary });
-    const finalRows = p.exact ? layoutExactSequence(baseSeq, p, state.startSlot) : baseSeq;
+    const baseSeq = buildLabelSequence(rows, { boundary: state.boundary, singleCellBoundary: state.singleCellBoundary });
+    const finalRows = p.exact ? layoutExactSequence(baseSeq, p, state.startSlot, { singleCellBoundary: state.singleCellBoundary }) : baseSeq;
     const pages = buildLabelPages(finalRows, p, state.startSlot);
     pageCount = pages.length;
     let parsed = parsePageRange(pageSel, pageCount);
@@ -1247,6 +1299,12 @@ export function createLabelPrinter(deps) {
       paper.innerHTML = '<div class="lv-empty">인쇄할 고유번호가 없습니다</div>';
     }
     toc = buildLabelToc(finalRows, p, state.startSlot);
+    const warnEl = $('#lvBoundaryWarn');
+    if (warnEl) {
+      const warning = boundaryShiftWarning(baseSeq, p, state.boundary);
+      warnEl.hidden = !warning;
+      warnEl.textContent = warning;
+    }
     const labels = finalRows.filter((r) => r && !r.boundary && !r.boundaryCovered).length;
     const bdSlots = finalRows.filter((r) => r && (r.boundary || r.boundaryCovered)).length;
     const bdLabels = finalRows.filter((r) => r && r.boundary && r.boundaryPart !== 2).length;
@@ -1330,6 +1388,7 @@ export function createLabelPrinter(deps) {
     if (opt.boundary != null) state.boundary = !!opt.boundary;
     if (opt.lockBoundary && opt.boundary === undefined) state.boundary = true;
     if (opt.pageHeader != null) state.pageHeader = !!opt.pageHeader;
+    state.singleCellBoundary = !!opt.singleCellBoundary;
     if (!PRESET_IDS.includes(state.preset)) state.preset = DEFAULT_SET.preset;
     const p = preset();
     if (p.exact && !opt.format) state.format = 'qr';

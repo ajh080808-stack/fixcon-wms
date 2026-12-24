@@ -117,10 +117,10 @@ assert.equal(sum.overItems, true);
 assert.equal(sum.canIssue, false);
 assert.equal(BULK_MAX_ITEMS, 500);
 
-// ---- 재고 탭 필터 승계 ----
-assert.deepEqual(stockFilterToBulk({ cat1: '1', cat2: '11', cat3: '111', cat4: '', search: '11 Pro', onlyStock: true, part: 'X' }),
-  { cat1: '1', cat2: '11', cat3: '111', cat4: '', search: '11 Pro' });
-assert.deepEqual(stockFilterToBulk(null), { cat1: '', cat2: '', cat3: '', cat4: '', search: '' });
+// ---- 재고 탭 필터 승계 (v2.10.2: 접두어 prefix 도 함께) ----
+assert.deepEqual(stockFilterToBulk({ cat1: '1', cat2: '11', cat3: '111', cat4: '', prefix: '(정)', search: '11 Pro', onlyStock: true, part: 'X' }),
+  { cat1: '1', cat2: '11', cat3: '111', cat4: '', prefix: '(정)', search: '11 Pro' });
+assert.deepEqual(stockFilterToBulk(null), { cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', search: '' });
 
 // ---- 멱등 키 ----
 const k1 = newBulkRequestKey(1000, 'abcd1234');

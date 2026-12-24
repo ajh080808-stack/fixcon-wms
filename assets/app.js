@@ -31,6 +31,7 @@ import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
 import { sortPackCards } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
+import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
 import {
   CR_IMAGE_BUCKET, CR_MAX_IMAGES, CR_CATEGORIES, CR_PRIORITIES, CR_TAB_OPTIONS, CR_FILTERS,
   CR_DEFAULT_PRIORITY, CR_AUTHOR_KEY, CR_OPEN_STATUSES,
@@ -254,15 +255,16 @@ const state = {
   pack: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), cancels: [], filter: 'all', search: '', verify: null, movedCount: 0 },
   ready: { orders: [], items: [], links: [], shipments: new Map(), cancels: [], filter: 'all', search: '', selected: new Set(), handoff: {} },
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [] },
-  stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false },
+  stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false },
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '' },
   labels: { unprinted: [], qty: {}, batches: [], batchRows: {}, page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
-  preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', unit: PP_UNIT_DEFAULT, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
+  preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', unit: PP_UNIT_DEFAULT, boundary: false, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
   req: { rows: [], filter: 'all', loaded: false, loading: false, busy: false, images: [], signed: {}, openCount: 0 },
   retCard: null, accounts: [], health: null,
   knownOrders: new Set(), knownReady: false,
+  orderSig: null, pickDirty: false,
   cancelPending: [], knownCancels: new Set(), knownCancelsReady: false
 };
 
@@ -808,6 +810,14 @@ async function refreshCoreStock() {
    신규 주문 감지 · 알림 (Realtime + 20초 폴링)
    ===================================================================== */
 let orderChannel = null;
+let realtimeStatus = 'CLOSED';
+let realtimeRetry = 0;
+let realtimeRetryTimer = 0;
+let orderFetchFails = 0;
+let orderConnWarned = false;
+let orderScanInFlight = false;
+let orderScanQueued = false;
+let orderFocusTimer = 0;
 function claimDing(key) {
   try {
     const now = Date.now();
@@ -819,58 +829,173 @@ function claimDing(key) {
 }
 async function fetchActiveHeads() {
   const { data, error } = await sb.from('fc_orders')
-    .select('order_id,stage,printed_at,canceled,ordered_at')
+    .select('order_id,stage,printed_at,canceled,paid,cancel_kind,cancel_ack_at,ordered_at')
     .in('stage', ['NEW', 'PICKING'])
     .eq('paid', 'T').eq('canceled', false)
     .order('ordered_at', { ascending: false }).limit(200);
   if (error) throw new Error(error.message);
   return (data || []).filter(isPaidOrder);
 }
-async function scanNewOrders(initial) {
-  let heads;
-  try { heads = await fetchActiveHeads(); } catch (e) { return; }
-  const fresh = heads.filter((o) => !o.printed_at && !state.knownOrders.has(o.order_id));
-  heads.forEach((o) => state.knownOrders.add(o.order_id));
-  // 취소(전체·부분) 확인 대기 감지 → 탭 배지 + 경고
+/* v2.10.2: 신규·피킹 탭(데스크톱 #tabs · 모바일 #tabbar)에 미출력 신규 주문 건수 배지.
+   기존 취소 빨간 배지(.tab-badge.cancel)와는 같은 줄의 일반 흐름에 나란히 놓여 겹치지 않는다. */
+function applyPickNewBadge(count) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  ['#tabs .tab[data-view="pick"]', '#tabbar .tabbtn[data-view="pick"]'].forEach((sel) => {
+    $$(sel).forEach((el) => {
+      const host = el.classList.contains('tabbtn') ? (el.querySelector('.tabbtn-label') || el) : el;
+      let b = host.querySelector('.pick-new-badge');
+      if (!b) {
+        b = document.createElement('span');
+        b.className = 'pick-new-badge';
+        b.setAttribute('data-pick-new-badge', '1');
+        b.title = '미출력 신규 주문';
+        host.appendChild(b);
+      }
+      b.textContent = String(n);
+      b.hidden = n === 0;
+    });
+  });
+}
+/* v2.10.2: Realtime 안정화 — 끊김(CLOSED/CHANNEL_ERROR/TIMED_OUT) 시 백오프로 자동 재구독,
+   SUBSCRIBED 면 카운터 리셋 + 1회 조용한 동기화. */
+function subscribeOrderChannel() {
+  const old = orderChannel;
+  orderChannel = null;
+  if (old) { try { sb.removeChannel(old); } catch (e) {} }
   try {
-    const pend = await fetchCancelPending();
-    state.cancelPending = pend;
-    applyCancelTabBadges(pend);
-    const keyOf = (o) => o.order_id + '@' + (o.cancel_detected_at || '');
-    const freshCancel = pend.filter((o) => !state.knownCancels.has(keyOf(o)));
-    pend.forEach((o) => state.knownCancels.add(keyOf(o)));
-    if (!initial && state.knownCancelsReady && freshCancel.length) {
-      const c = freshCancel[0];
-      flash('err', c.cancel_kind === 'FULL' ? '카페24 전체 취소 발생' : '카페24 부분 취소 발생',
-        esc(c.order_id) + ' — [취소 확인]이 필요합니다');
-      playErr();
-      toast((c.cancel_kind === 'FULL' ? '전체 취소' : '부분 취소') + ' 감지: ' + c.order_id + ' — 탭 상단 경고에서 취소 확인하세요', 'err', 4200);
-      if (state.view === 'pick') { try { await loadPick(); } catch (e) {} }
-      else if (state.view === 'pack') { try { await loadPack(); } catch (e) {} }
-      else if (state.view === 'ready') { try { await loadReady(); } catch (e) {} }
-    }
-    state.knownCancelsReady = true;
-  } catch (e) {}
-  if (initial || !state.knownReady) { state.knownReady = true; return; }
-  if (!fresh.length) return;
-  const key = fresh.map((o) => o.order_id).join(',');
-  if (claimDing(key)) {
-    dingDong();
-    flash('ok', '새 주문 ' + fresh.length + '건', fresh.slice(0, 3).map((o) => esc(o.order_id)).join(' · ') + (fresh.length > 3 ? ' 외' : ''));
-    toast('새 주문이 들어왔습니다: ' + fresh[0].order_id + (fresh.length > 1 ? ' 외 ' + (fresh.length - 1) + '건' : ''), 'ok', 3600);
+    realtimeStatus = 'joining';
+    const ch = sb.channel('fc-orders-v2');
+    orderChannel = ch;
+    ch.on('postgres_changes', { event: '*', schema: 'public', table: 'fc_orders' }, () => { scheduleOrderScan(); });
+    ch.subscribe((status) => {
+      if (orderChannel !== ch) return; // 이미 교체된 옛 채널 콜백은 무시
+      realtimeStatus = status;
+      if (status === 'SUBSCRIBED') {
+        realtimeRetry = 0;
+        if (realtimeRetryTimer) { clearTimeout(realtimeRetryTimer); realtimeRetryTimer = 0; }
+        scheduleOrderScan(); // 구독(재)성공 후 1회 조용한 동기화
+      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        scheduleRealtimeReconnect();
+      }
+    });
+  } catch (e) {
+    realtimeStatus = 'CHANNEL_ERROR';
+    scheduleRealtimeReconnect();
   }
-  if (state.view === 'pick') { try { await loadPick(); } catch (e) {} }
+}
+function scheduleRealtimeReconnect() {
+  if (!state.session || realtimeRetryTimer) return;
+  const ms = nextBackoffMs(realtimeRetry);
+  realtimeRetry += 1;
+  realtimeRetryTimer = setTimeout(() => {
+    realtimeRetryTimer = 0;
+    if (state.session) subscribeOrderChannel();
+  }, ms);
+}
+function ensureOrderChannel() {
+  if (!state.session) return;
+  if (realtimeStatus === 'SUBSCRIBED' || realtimeStatus === 'joining' || realtimeRetryTimer) return;
+  subscribeOrderChannel();
+}
+/* 탭 복귀 · 창 포커스 · 네트워크 복구: 즉시 주문 스캔 + 끊긴 Realtime 이면 재구독. */
+function wakeOrderWatch() {
+  if (!state.session || !state.perms) return;
+  scanNewOrders(false);
+  ensureOrderChannel();
+}
+function bindOrderWatchEvents() {
+  if (window.__fcOrderWatchBound) return;
+  window.__fcOrderWatchBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) wakeOrderWatch();
+  });
+  window.addEventListener('focus', () => {
+    clearTimeout(orderFocusTimer);
+    orderFocusTimer = setTimeout(() => { wakeOrderWatch(); }, 250);
+  });
+  window.addEventListener('online', () => { wakeOrderWatch(); });
+}
+async function scanNewOrders(initial) {
+  if (!state.session) return;
+  if (orderScanInFlight) { orderScanQueued = true; return; }
+  orderScanInFlight = true;
+  let pickReloaded = false;
+  try {
+    let heads;
+    try {
+      heads = await fetchActiveHeads();
+      orderFetchFails = 0;
+      if (orderConnWarned) {
+        orderConnWarned = false;
+        const chip = $('#connChip');
+        if (chip) { chip.textContent = '연결됨'; chip.className = 'conn-chip cloud'; }
+      }
+    } catch (e) {
+      orderFetchFails += 1;
+      if (orderFetchFails >= 3) {
+        orderConnWarned = true;
+        console.warn('주문 목록을 연속 ' + orderFetchFails + '회 불러오지 못했습니다 — 재연결 중…', e && e.message);
+        const chip = $('#connChip');
+        if (chip) { chip.textContent = '재연결 중…'; chip.className = 'conn-chip off'; }
+      }
+      return;
+    }
+    const sig = orderHeadsSignature(heads);
+    const sigChanged = state.orderSig !== null && sig !== state.orderSig;
+    state.orderSig = sig;
+    const fresh = diffFreshOrders(heads, state.knownOrders);
+    heads.forEach((o) => state.knownOrders.add(o.order_id));
+    applyPickNewBadge(countUnprinted(heads));
+    // 취소(전체·부분) 확인 대기 감지 → 탭 배지 + 경고
+    try {
+      const pend = await fetchCancelPending();
+      state.cancelPending = pend;
+      applyCancelTabBadges(pend);
+      const keyOf = (o) => o.order_id + '@' + (o.cancel_detected_at || '');
+      const freshCancel = pend.filter((o) => !state.knownCancels.has(keyOf(o)));
+      pend.forEach((o) => state.knownCancels.add(keyOf(o)));
+      if (!initial && state.knownCancelsReady && freshCancel.length) {
+        const c = freshCancel[0];
+        flash('err', c.cancel_kind === 'FULL' ? '카페24 전체 취소 발생' : '카페24 부분 취소 발생',
+          esc(c.order_id) + ' — [취소 확인]이 필요합니다');
+        playErr();
+        toast((c.cancel_kind === 'FULL' ? '전체 취소' : '부분 취소') + ' 감지: ' + c.order_id + ' — 탭 상단 경고에서 취소 확인하세요', 'err', 4200);
+        if (state.view === 'pick') { try { await loadPick(); pickReloaded = true; } catch (e) {} }
+        else if (state.view === 'pack') { try { await loadPack(); } catch (e) {} }
+        else if (state.view === 'ready') { try { await loadReady(); } catch (e) {} }
+      }
+      state.knownCancelsReady = true;
+    } catch (e) {}
+    if (initial || !state.knownReady) { state.knownReady = true; return; }
+    if (fresh.length) {
+      const key = fresh.map((o) => o.order_id).join(',');
+      if (claimDing(key)) {
+        dingDong();
+        flash('ok', '새 주문 ' + fresh.length + '건', fresh.slice(0, 3).map((o) => esc(o.order_id)).join(' · ') + (fresh.length > 3 ? ' 외' : ''));
+        toast('새 주문이 들어왔습니다: ' + fresh[0].order_id + (fresh.length > 1 ? ' 외 ' + (fresh.length - 1) + '건' : ''), 'ok', 3600);
+      }
+    }
+    // 신규 주문이 없어도 시그니처가 바뀌었으면(다른 PC 인쇄·피킹 이동·취소 등) 피킹 목록을 다시 불러온다.
+    // 상품 포장/발송 대기 탭에서는 작업 중 카드가 튀지 않게 목록을 건드리지 않고 배지만 갱신한다.
+    if ((fresh.length || sigChanged) && !pickReloaded) {
+      if (state.view === 'pick') {
+        if (state.pick.ctx) state.pickDirty = true;
+        else { try { await loadPick(); } catch (e) {} }
+      }
+    }
+  } finally {
+    orderScanInFlight = false;
+    if (orderScanQueued) { orderScanQueued = false; scheduleOrderScan(); }
+  }
 }
 async function primeOrderWatch() {
+  bindOrderWatchEvents();
   await scanNewOrders(true);
-  if (orderChannel) { try { sb.removeChannel(orderChannel); } catch (e) {} orderChannel = null; }
-  try {
-    orderChannel = sb.channel('fc-orders-v2')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'fc_orders' }, () => { scheduleOrderScan(); })
-      .subscribe();
-  } catch (e) {}
+  subscribeOrderChannel();
   if (!window.__fcOrderPoll) {
-    window.__fcOrderPoll = setInterval(() => { if (state.session) scheduleOrderScan(); }, 20000);
+    window.__fcOrderPoll = setInterval(() => {
+      if (!document.hidden && state.session) scheduleOrderScan();
+    }, 20000);
   }
 }
 const scheduleOrderScan = debounce(() => { scanNewOrders(false); }, 500);
@@ -899,6 +1024,9 @@ async function loadPick() {
   state.pick.items = items;
   state.pick.cancels = pickCancels;
   state.pick.loaded = true;
+  state.pickDirty = false;
+  state.orderSig = orderHeadsSignature(list);
+  applyPickNewBadge(countUnprinted(list));
   renderPick();
 }
 
@@ -1022,7 +1150,14 @@ async function openPick(orderId, alert) {
       ' · ' + (res.printed_at ? '주문서 인쇄됨' : '<span class="badge new">미출력</span>') +
       (res.already_picked ? ' · <span class="badge ok">1차 피킹 완료</span>' : ''),
     bodyHtml: '<div id="pickModalBody"></div>',
-    onClose: () => { state.pick.ctx = null; }
+    onClose: () => {
+      state.pick.ctx = null;
+      // 모달이 열려 있는 동안 도착한 주문 변경은 닫은 직후에 한 번 반영한다.
+      if (state.pickDirty) {
+        state.pickDirty = false;
+        if (state.view === 'pick') loadPick().catch(() => {});
+      }
+    }
   });
   state.pick.ctx = { orderId, res, serials: serials || [], alert: alert || null, ctl, busy: false };
   renderPickModal();
@@ -2768,7 +2903,8 @@ function ensureStockAuditPanel() {
   div.className = 'warn-box'; div.id = 'stockAuditPending'; div.hidden = true; div.style.marginTop = '12px';
   view.appendChild(div);
 }
-function stockFiltered() {
+/* 재고 탭 공통 필터(접두어 제외) — 접두어 드롭다운 옵션 계산에도 쓴다. */
+function stockBaseFiltered() {
   const f = state.stock;
   const q = (f.search || '').trim();
   const catSel = deepestSelected(f);
@@ -2782,6 +2918,10 @@ function stockFiltered() {
     return true;
   }).sort((a, b) => a.sku.localeCompare(b.sku));
 }
+function stockFiltered() {
+  // v2.10.2: 이름 접두어((정) (정-인증) (카) …) 필터도 적용
+  return stockBaseFiltered().filter((s) => matchesNamePrefix(s, state.stock.prefix));
+}
 function downloadStockExcel() {
   if (typeof XLSX === 'undefined') { toast('엑셀 라이브러리를 불러오지 못했습니다', 'err', 3600); return; }
   const rows = stockFiltered();
@@ -2794,6 +2934,7 @@ function downloadStockExcel() {
   } catch (err) { toast('재고 엑셀을 만들지 못했습니다: ' + ((err && err.message) || ''), 'err', 4200); }
 }
 function renderStock() {
+  renderPrefixSelect('stockPrefix', state.stock, stockBaseFiltered());
   const rows = stockFiltered();
   const sum = rows.reduce((a, s) => {
     a.physical += s.physical_qty || 0; a.available += s.available_qty || 0; a.reserved += s.reserved_qty || 0;
@@ -3801,11 +3942,29 @@ function ppUnit() {
   const raw = sel && sel.options.length && sel.value ? sel.value : (state.preprint.unit || PP_UNIT_DEFAULT);
   return ppUnitInfo(raw).id;
 }
+/* v2.10.2: 노란 구분 칸 포함 체크박스 — 켜면 1장 279매·2장 559매(1칸 자동 차감) */
+function ppBoundary() {
+  const cb = $('#ppBoundary');
+  return cb ? !!cb.checked : !!state.preprint.boundary;
+}
 function ppFilteredRows() {
   return preprintFilterRows(state.stockView, state.preprint, state.catIndex);
 }
 function ppSummaryNow() {
-  return preprintSummary(ppFilteredRows(), state.preprint.selected, state.preprint.qty, ppUnit());
+  return preprintSummary(ppFilteredRows(), state.preprint.selected, state.preprint.qty, ppUnit(), ppBoundary());
+}
+/* 단위 select 옵션 라벨을 체크 상태에 맞춰 279매↔280매 · 559매↔560매로 즉시 바꾼다. */
+function syncPpUnitSelect() {
+  const u = $('#ppUnit'); if (!u) return;
+  const bd = ppBoundary();
+  const opts = PP_UNITS.map((x) => ppUnitInfo(x.id, bd));
+  if (u.options.length !== opts.length) {
+    u.innerHTML = opts.map((x) => '<option value="' + x.id + '">' + esc(x.label) + '</option>').join('');
+  } else {
+    opts.forEach((x, i) => { if (u.options[i] && u.options[i].textContent !== x.label) u.options[i].textContent = x.label; });
+  }
+  const cur = ppUnitInfo(state.preprint.unit || PP_UNIT_DEFAULT).id;
+  if (u.value !== cur) u.value = cur;
 }
 function loadPreprintQueue() {
   try {
@@ -3829,16 +3988,17 @@ function syncPpFilterInputs() {
   renderCategoryCascade('pp', state.preprint);
   const s = $('#ppSearch'); if (s && document.activeElement !== s) s.value = state.preprint.search || '';
   const cb = $('#ppSearchClear'); if (cb) cb.hidden = !(s && s.value);
-  const u = $('#ppUnit'); if (u && u.options.length) u.value = ppUnit();
+  syncPpUnitSelect();
 }
 function updatePpSummary() {
   const el = $('#ppSummary'); const btn = $('#btnPpQueue'); const note = $('#ppGuardNote');
   const unit = ppUnit();
+  const boundary = ppBoundary();
   const sum = ppSummaryNow();
   let text = '';
-  if (unit === '280') text = '선택 ' + fmtNum(sum.count) + '품목 → ' + fmtNum(sum.batchCount) + '개 배치 (1품목 = 1장 = 280칸)';
-  else if (unit === '560') text = '선택 ' + fmtNum(sum.count) + '품목 → ' + fmtNum(sum.batchCount) + '개 배치 (1품목 = 2장 = 560매)';
-  else text = '선택 ' + fmtNum(sum.count) + '품목 · 총 ' + fmtNum(sum.total) + '매 → ' + fmtNum(sum.batchCount) + '개 배치 (배치당 최대 2,800매 · 500품목)';
+  if (unit === '280') text = '선택 ' + fmtNum(sum.count) + '품목 → ' + fmtNum(sum.batchCount) + '개 배치 (1품목 = 1장 = ' + (boundary ? '노란 구분 1칸 + 스티커 279매 = 280칸' : '280칸') + ')';
+  else if (unit === '560') text = '선택 ' + fmtNum(sum.count) + '품목 → ' + fmtNum(sum.batchCount) + '개 배치 (1품목 = 2장 = ' + (boundary ? '노란 구분 1칸 + 스티커 559매 = 560칸' : '560매') + ')';
+  else text = '선택 ' + fmtNum(sum.count) + '품목 · 총 ' + fmtNum(sum.total) + '매 → ' + fmtNum(sum.batchCount) + '개 배치 (배치당 최대 2,800매 · 500품목)' + (boundary ? ' · 품목마다 노란 구분 1칸 포함' : '');
   if (el) el.textContent = text;
   if (note) {
     note.hidden = false;
@@ -3859,6 +4019,7 @@ function renderPreprintTable(opts) {
   renderPrefixSelect('ppPrefix', state.preprint, preprintFilterRows(state.stockView, { ...state.preprint, prefix: '' }, state.catIndex));
   const rows = ppFilteredRows();
   const unit = ppUnit();
+  const boundary = ppBoundary();
   const sel = state.preprint.selected;
   Array.from(sel).forEach((sku) => { if (!state.stockMap.has(sku)) sel.delete(sku); });
   const countEl = $('#ppListCount');
@@ -3871,7 +4032,7 @@ function renderPreprintTable(opts) {
       const checked = sel.has(s.sku);
       const qtyCell = unit === 'direct'
         ? '<input class="input mono bulk-qty" type="number" min="1" max="2800" step="1" value="' + preprintRowQty(s.sku, 'direct', state.preprint.qty) + '" data-pp-qty="' + esc(s.sku) + '" aria-label="' + esc(s.sku) + ' 예비 매수" />'
-        : '<b class="mono">' + fmtNum(ppUnitInfo(unit).qty) + '매</b> <span class="dim small">' + (unit === '560' ? '2장' : '1장') + '</span>';
+        : '<b class="mono">' + fmtNum(ppUnitInfo(unit, boundary).qty) + '매</b> <span class="dim small">' + (unit === '560' ? '2장' : '1장') + (boundary ? ' + 노란 칸 1' : '') + '</span>';
       return '<tr data-pp-sku="' + esc(s.sku) + '"' + (checked ? ' class="bulk-row-on"' : '') + '>' +
         '<td><input type="checkbox" data-pp-check="' + esc(s.sku) + '"' + (checked ? ' checked' : '') + ' aria-label="' + esc(s.sku) + ' 선택" /></td>' +
         '<td>' + thumbHtml(s.sku, 'sm') + '</td>' +
@@ -3885,10 +4046,11 @@ function renderPreprintTable(opts) {
 }
 function buildPreprintQueueFromSelection() {
   const unit = ppUnit();
-  const batches = buildPreprintQueueBatches(ppFilteredRows(), state.preprint.selected, state.preprint.qty, unit);
+  const boundary = ppBoundary();
+  const batches = buildPreprintQueueBatches(ppFilteredRows(), state.preprint.selected, state.preprint.qty, unit, boundary);
   if (!batches.length) { toast('예비 스티커로 뽑을 품목을 체크하세요', 'err'); return null; }
   const queue = {
-    v: 1, createdAt: Date.now(), unit, preset: 'ILABEL880', format: 'qr', boundary: false, pageHeader: true,
+    v: 1, createdAt: Date.now(), unit, preset: 'ILABEL880', format: 'qr', boundary, pageHeader: true,
     totalQty: batches.reduce((a, b) => a + b.total, 0),
     batches: batches.map((b) => ({
       index: b.index, items: b.items, total: b.total, itemCount: b.itemCount, pages: b.pages,
@@ -3923,7 +4085,7 @@ function updatePreprintQueueBulkBar(q) {
   const btn = $('#btnPpQueueBulkIssue');
   const hint = $('#ppQueueBulkHint');
   if (!bar || !btn) return;
-  const chunk = takeNextPreprintChunk(q && q.batches);
+  const chunk = takeNextPreprintChunk(q && q.batches, null, null, !!(q && q.boundary));
   if (!chunk) { bar.hidden = true; return; }
   bar.hidden = false;
   const pend = ppPendingBatches(q);
@@ -3950,12 +4112,12 @@ function renderPreprintQueue() {
   const issued = q.batches.filter((b) => b.status === 'issued').length;
   const pending = q.batches.filter((b) => b.status === 'pending' || b.status === 'failed').length;
   const info = $('#ppQueueInfo');
-  if (info) info.textContent = '총 ' + fmtNum(q.totalQty) + '매 · ' + fmtNum(total) + '개 배치 · 예비 스티커(PREPRINTED) · 재고 무변경 · 인쇄 완료 ' + done + ' / 발급됨 ' + issued + ' / 대기 ' + pending;
+  if (info) info.textContent = '총 ' + fmtNum(q.totalQty) + '매 · ' + fmtNum(total) + '개 배치' + (q.boundary ? ' · 노란 구분 칸 포함(1장 279매·2장 559매)' : '') + ' · 예비 스티커(PREPRINTED) · 재고 무변경 · 인쇄 완료 ' + done + ' / 발급됨 ' + issued + ' / 대기 ' + pending;
   const hint = $('#ppQueueHint');
   if (hint) {
     hint.hidden = false;
     if (done === total) hint.textContent = '예비 스티커 큐를 모두 마쳤습니다. 이미 발급된 예비 스티커는 [최근 라벨 배치]에서 페이지를 골라 다시 뽑거나, 피킹 화면에서 그 고유번호를 스캔해 바로 쓸 수 있습니다.';
-    else hint.textContent = '대기 중인 배치는 아직 발급하지 않았습니다(DB 쓰기 0). 위 [대기 큐 한 번에 발급 + 인쇄]를 누르면 최대 7장(1,960매)씩 묶어 한 번에 발급하고 미리보기를 엽니다. 품목 1개만 뽑으려면 카드의 [이 배치 발급 + 미리보기]를 누르세요(배치당 최대 2,800매·500품목).';
+    else hint.textContent = '대기 중인 배치는 아직 발급하지 않았습니다(DB 쓰기 0). 위 [대기 큐 한 번에 발급 + 인쇄]를 누르면 최대 7장(1,960칸' + (q.boundary ? ' = 7품목 × (1칸 + 279매)' : ' = 1,960매') + ')씩 묶어 한 번에 발급하고 미리보기를 엽니다. 품목 1개만 뽑으려면 카드의 [이 배치 발급 + 미리보기]를 누르세요(배치당 최대 2,800매·500품목).';
   }
   updatePreprintQueueBulkBar(q);
   const pages = Math.max(1, Math.ceil(total / PP_QUEUE_PAGE_SIZE));
@@ -4029,11 +4191,13 @@ function ppChunkMembers(q, batchId) {
   if (!q || batchId == null) return [];
   return q.batches.filter((x) => x.batchId != null && Number(x.batchId) === Number(batchId) && (x.status === 'issued' || x.status === 'printed'));
 }
-function ppChunkInfo(members) {
+function ppChunkInfo(members, boundary) {
   const total = members.reduce((a, b) => a + (Math.floor(Number(b.total)) || 0), 0);
   const skus = new Set();
   members.forEach((b) => (b.items || []).forEach((x) => { if (x && x.sku) skus.add(x.sku); }));
-  return { count: members.length, total, pages: Math.max(1, Math.ceil(total / PP_PER_SHEET)), itemCount: skus.size };
+  // 노란 구분 칸 포함이면 품목마다 1칸씩 더해 페이지를 센다(279매 + 1칸 = 280칸 1장).
+  const bdCells = boundary ? members.reduce((a, b) => a + (Math.floor(Number(b.itemCount)) || 1), 0) : 0;
+  return { count: members.length, total, cells: total + bdCells, pages: Math.max(1, Math.ceil((total + bdCells) / PP_PER_SHEET)), itemCount: skus.size };
 }
 async function confirmPreprintChunk(members, batchId) {
   const q = state.preprint.queue;
@@ -4043,7 +4207,7 @@ async function confirmPreprintChunk(members, batchId) {
   await rpc('fc_label_batch_confirm', { p_batch_id: batchId });
   pending.forEach((b) => { b.status = 'printed'; b.error = ''; });
   savePreprintQueue();
-  const info = ppChunkInfo(members);
+  const info = ppChunkInfo(members, !!q.boundary);
   const remaining = ppPendingBatches(q);
   const remainQty = remaining.reduce((a, b) => a + (Math.floor(Number(b.total)) || 0), 0);
   toast(remaining.length
@@ -4056,14 +4220,15 @@ async function confirmPreprintChunk(members, batchId) {
 function openPreprintChunkPrinter(members, batchId, rows) {
   const q = state.preprint.queue;
   if (!q) return;
-  const info = ppChunkInfo(members);
-  const next = takeNextPreprintChunk(q.batches);
+  const boundary = !!q.boundary;
+  const info = ppChunkInfo(members, boundary);
+  const next = takeNextPreprintChunk(q.batches, null, null, boundary);
   const nextLabel = next ? ('다음 묶음 · ' + fmtNum(next.batches.length) + '개 배치 · ' + fmtNum(next.total) + '매 (' + fmtNum(next.pages) + '장)') : '';
   printer.open(rows, {
     preset: 'ILABEL880', format: 'qr', startSlot: 1,
     title: '예비 스티커 묶음 · ' + fmtNum(info.count) + '개 배치 · ' + fmtNum(info.total) + '매 (' + fmtNum(info.pages) + '장, 배치 #' + batchId + ')',
     confirmText: '인쇄 완료 확인',
-    boundary: false, pageHeader: true,
+    boundary, singleCellBoundary: boundary, pageHeader: true,
     nextLabel: next ? nextLabel : '',
     nextText: '인쇄 완료 → 다음 묶음 열기',
     onNext: next ? async () => {
@@ -4078,7 +4243,7 @@ async function actPreprintQueueBulkIssue() {
   if (state.preprint.issuing) return false;
   const q = state.preprint.queue;
   if (!q || !Array.isArray(q.batches)) return false;
-  const chunk = takeNextPreprintChunk(q.batches);
+  const chunk = takeNextPreprintChunk(q.batches, null, null, !!q.boundary);
   if (!chunk) { toast('한 번에 발급할 대기 배치가 없습니다', 'err'); return false; }
   state.preprint.issuing = true;
   renderPreprintQueue();
@@ -4127,13 +4292,14 @@ async function actPreprintQueueBulkIssue() {
 function openPreprintBatchPrinter(b, rows) {
   const q = state.preprint.queue;
   if (!q) return;
+  const boundary = !!q.boundary;
   const next = ppPendingAfter(b.index);
   const nextLabel = next ? ('다음 배치 ' + next.index + '/' + q.batches.length + ' · ' + fmtNum(next.total) + '매') : '';
   printer.open(rows, {
     preset: 'ILABEL880', format: 'qr', startSlot: 1,
     title: '예비 스티커 · 배치 ' + b.index + '/' + q.batches.length + ' · ' + fmtNum(b.total) + '매 (배치 #' + b.batchId + ')',
     confirmText: '인쇄 완료 확인',
-    boundary: false, pageHeader: true,
+    boundary, singleCellBoundary: boundary, pageHeader: true,
     nextLabel: next ? nextLabel : '',
     onNext: next ? async () => {
       await confirmPreprintQueueBatch(b);
@@ -4214,17 +4380,19 @@ async function openPreprintBatch(idx) {
       if (members.length > 1) openPreprintChunkPrinter(members, b.batchId, rows);
       else openPreprintBatchPrinter(b, rows);
     } else if (members.length > 1) {
-      const info = ppChunkInfo(members);
+      const boundary = !!q.boundary;
+      const info = ppChunkInfo(members, boundary);
       printer.open(rows, {
         preset: 'ILABEL880', format: 'qr', startSlot: 1,
         title: '예비 스티커 묶음 #' + b.batchId + ' 다시 인쇄 · 페이지 선택 (' + fmtNum(info.count) + '개 배치 · ' + fmtNum(info.total) + '매)',
-        boundary: false, pageHeader: true
+        boundary, singleCellBoundary: boundary, pageHeader: true
       });
     } else {
+      const boundary = !!q.boundary;
       printer.open(rows, {
         preset: 'ILABEL880', format: 'qr', startSlot: 1,
         title: '예비 스티커 배치 #' + b.batchId + ' 다시 인쇄 · 페이지 선택 (큐 ' + b.index + '/' + q.batches.length + ')',
-        boundary: false, pageHeader: true
+        boundary, singleCellBoundary: boundary, pageHeader: true
       });
     }
   } catch (err) {
@@ -5419,9 +5587,16 @@ function bindStaticEvents() {
   bindCategoryCascade('pp', state.preprint, () => { state.preprint.page = 1; renderPreprintTable(); });
   bindPrefixSelect('ppPrefix', state.preprint, () => { state.preprint.page = 1; renderPreprintTable(); });
   {
-    const u = $('#ppUnit');
-    if (u && !u.options.length) u.innerHTML = PP_UNITS.map((x) => '<option value="' + x.id + '">' + esc(x.label) + '</option>').join('');
-    if (u) u.value = ppUnit();
+    const pb = $('#ppBoundary');
+    if (pb) {
+      pb.checked = !!state.preprint.boundary;
+      pb.addEventListener('change', () => {
+        state.preprint.boundary = !!pb.checked;
+        state.preprint.page = 1;
+        renderPreprintTable({ sync: true });
+      });
+    }
+    syncPpUnitSelect();
   }
   $('#ppUnit').addEventListener('change', (e) => { state.preprint.unit = ppUnitInfo(e.target.value).id; state.preprint.page = 1; renderPreprintTable(); });
   bindSmartSearch('#ppSearch', '#ppSearchClear', (v) => { state.preprint.search = v; state.preprint.page = 1; renderPreprintTable(); });
@@ -5470,6 +5645,7 @@ function bindStaticEvents() {
 
   // ---- 4. 재고 ----
   bindCategoryCascade('stock', state.stock, () => { state.stock.page = 1; renderStock(); });
+  bindPrefixSelect('stockPrefix', state.stock, () => { state.stock.page = 1; renderStock(); });
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockMigration').addEventListener('change', (e) => { state.stock.migration = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockOnlyStock').addEventListener('change', (e) => { state.stock.onlyStock = e.target.checked; state.stock.page = 1; renderStock(); });
@@ -5479,7 +5655,7 @@ function bindStaticEvents() {
     const b = stockFilterToBulk(state.stock);
     state.bulk.cat1 = b.cat1; state.bulk.cat2 = b.cat2; state.bulk.cat3 = b.cat3; state.bulk.cat4 = b.cat4;
     state.bulk.search = b.search;
-    state.bulk.prefix = '';
+    state.bulk.prefix = b.prefix || '';
     state.bulk.onlyUnlabeled = true;
     state.bulk.page = 1;
     state.bulk.selected.clear();
@@ -5497,7 +5673,8 @@ function bindStaticEvents() {
       : '이 조건에 미부착 수량이 있는 품목이 없습니다 — 분류를 넓히거나 “미부착 수량 있는 품목만”을 해제해 보세요', n ? 'ok' : '', 3200);
   });
   $('#btnStockReset').addEventListener('click', () => {
-    state.stock = { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', part: '', migration: '', onlyStock: false };
+    // 바인딩된 리스너들이 state.stock 객체 참조를 들고 있으므로 새 객체로 교체하지 않고 제자리에서 비운다.
+    Object.assign(state.stock, { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false });
     renderCategoryCascade('stock', state.stock);
     $('#stockPart').value = ''; $('#stockMigration').value = ''; $('#stockOnlyStock').checked = false; $('#stockSearch').value = '';
     const sc = $('#stockSearchClear'); if (sc) sc.hidden = true;
@@ -5882,8 +6059,23 @@ async function init() {
     console.error(err);
     document.body.classList.add('auth-locked');
   }
-  sb.auth.onAuthStateChange((event) => {
-    if (event === 'SIGNED_OUT' && state.session) { state.session = null; state.user = null; state.perms = null; }
+  sb.auth.onAuthStateChange((event, session) => {
+    if (event === 'SIGNED_OUT' && state.session) {
+      state.session = null; state.user = null; state.perms = null;
+      if (realtimeRetryTimer) { clearTimeout(realtimeRetryTimer); realtimeRetryTimer = 0; }
+      realtimeStatus = 'CLOSED';
+      const old = orderChannel; orderChannel = null;
+      if (old) { try { sb.removeChannel(old); } catch (e) {} }
+      return;
+    }
+    // v2.10.2: 토큰 갱신·재로그인 시 세션·Realtime 인증을 새 값으로 바꾸고 즉시 스캔
+    if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session) {
+      state.session = session;
+      try {
+        if (sb.realtime && typeof sb.realtime.setAuth === 'function') sb.realtime.setAuth(session.access_token);
+      } catch (e) {}
+      if (state.perms) scanNewOrders(false);
+    }
   });
 }
 

@@ -197,11 +197,12 @@ export function queueBatchToRpcItems(batch) {
   return Array.from(map.entries()).map(([sku, qty]) => ({ sku, qty }));
 }
 
-/* [재고] 탭 필터에서 [라벨 인쇄 · 초기 전환] 일괄 발급 화면으로 넘길 값(분류 4단계 + 검색어). */
+/* [재고] 탭 필터에서 [라벨 인쇄 · 초기 전환] 일괄 발급 화면으로 넘길 값(분류 4단계 + 접두어 + 검색어). */
 export function stockFilterToBulk(stockFilter) {
   const f = stockFilter || {};
   return {
     cat1: f.cat1 || '', cat2: f.cat2 || '', cat3: f.cat3 || '', cat4: f.cat4 || '',
+    prefix: String(f.prefix || ''),
     search: String(f.search || '')
   };
 }
@@ -229,9 +230,18 @@ export const PP_UNITS = [
   { id: 'direct', label: '1매씩 직접 입력', qty: 0, pages: 0 }
 ];
 export const PP_UNIT_DEFAULT = '280';
-
-export function ppUnitInfo(unitId) {
-  return PP_UNITS.find((u) => u.id === unitId) || PP_UNITS[0];
+/* v2.10.2: 노란 구분 칸 포함(boundary=true)이면 1장=279매 · 2장=559매.
+   1칸(노란 구분) + 279매 = 280칸 1장, 1칸 + 559매 = 560칸 2장으로 딱 맞아 밀림이 없다. */
+export function ppUnitInfo(unitId, boundary) {
+  const base = PP_UNITS.find((u) => u.id === unitId) || PP_UNITS[0];
+  if (!boundary || base.qty <= 0) return { ...base, boundary: false };
+  const qty = base.qty - 1;
+  return {
+    ...base,
+    qty,
+    label: base.label.replace('(' + base.qty + '매)', '(' + qty + '매)'),
+    boundary: true
+  };
 }
 
 export function clampPreprintQty(value) {
@@ -247,8 +257,8 @@ export function preprintFilterRows(stockView, filter, catIndex) {
 }
 
 /* 직접 입력 모드의 품목별 수량(1 ~ 2,800). qtyMap 에 없으면 1. */
-export function preprintRowQty(sku, unitId, qtyMap) {
-  const u = ppUnitInfo(unitId);
+export function preprintRowQty(sku, unitId, qtyMap, boundary) {
+  const u = ppUnitInfo(unitId, boundary);
   if (u.qty > 0) return u.qty;
   const raw = qtyMap && qtyMap[sku] != null ? qtyMap[sku] : 1;
   return clampPreprintQty(raw);
@@ -289,27 +299,31 @@ export function planPreprintBatches(items, opts) {
   return out;
 }
 
-/* 선택한 품목·단위 → 예비 스티커 배치 목록(DB 쓰기 0, 브라우저 메모리·localStorage 큐용). */
-export function buildPreprintQueueBatches(rows, selected, qtyMap, unitId) {
+/* 선택한 품목·단위 → 예비 스티커 배치 목록(DB 쓰기 0, 브라우저 메모리·localStorage 큐용).
+   boundary=true 이면 1품목당 스티커가 1장 279매 / 2장 559매로 1칸 줄고, 노란 구분 칸 1칸과 합쳐 딱 280/560칸이 된다. */
+export function buildPreprintQueueBatches(rows, selected, qtyMap, unitId, boundary) {
   const sel = selected instanceof Set ? selected : new Set(selected || []);
-  const unit = ppUnitInfo(unitId);
+  const bd = !!boundary;
+  const unit = ppUnitInfo(unitId, bd);
   const picked = (rows || []).filter((r) => r && sel.has(r.sku)).sort((a, b) => String(a.sku).localeCompare(String(b.sku)));
   if (unit.qty > 0) {
     return picked.map((r, i) => ({
       index: i + 1, items: [{ sku: r.sku, qty: unit.qty }], total: unit.qty, itemCount: 1, pages: unit.pages
     }));
   }
-  const items = picked.map((r) => ({ sku: r.sku, qty: preprintRowQty(r.sku, unitId, qtyMap) }));
+  const items = picked.map((r) => ({ sku: r.sku, qty: preprintRowQty(r.sku, unitId, qtyMap, bd) }));
   return planPreprintBatches(items, { maxQty: PP_MAX_BATCH_QTY, maxItems: PP_MAX_BATCH_ITEMS });
 }
 
 /* 실시간 요약. */
-export function preprintSummary(rows, selected, qtyMap, unitId) {
-  const batches = buildPreprintQueueBatches(rows, selected, qtyMap, unitId);
+export function preprintSummary(rows, selected, qtyMap, unitId, boundary) {
+  const bd = !!boundary;
+  const batches = buildPreprintQueueBatches(rows, selected, qtyMap, unitId, bd);
   const total = batches.reduce((a, b) => a + b.total, 0);
   const itemCount = new Set(batches.flatMap((b) => b.items.map((x) => x.sku))).size;
   return {
-    unit: ppUnitInfo(unitId),
+    unit: ppUnitInfo(unitId, bd),
+    boundary: bd,
     batches,
     batchCount: batches.length,
     count: itemCount,
@@ -345,24 +359,30 @@ export const PP_SAFE_PRINT_SHEETS = 7;   // 아이라벨 880 기준 한 번에 �
    - 첫 배치 하나가 maxQty 를 넘으면(직접 입력 모드의 큰 배치) 그 배치 1개만 그대로 고른다(<=2,800 RPC 한도).
    - 반환: { indices, batches, items:[{sku, qty}], total, qty, itemCount, pages, sheets } 또는 null.
      items 는 포함된 배치들의 p_items 를 SKU 단위로 합산한 값(RPC p_items 로 그대로 보낸다). */
-export function takeNextPreprintChunk(batches, maxQty, maxItems) {
+/* boundary=true(v2.10.2) 이면 칸 수 = 스티커 수 + 품목별 노란 구분 칸(1배치 1품목이면 +1칸):
+   7품목 × (1칸 + 279매) = 1,960칸 = 정확히 7장. 안전 한도는 칸 수 기준으로 계산한다. */
+export function takeNextPreprintChunk(batches, maxQty, maxItems, boundary) {
   const capQty = Math.max(1, Math.floor(Number(maxQty) || PP_SAFE_PRINT_MAX));
   const capItems = Math.max(1, Math.min(PP_MAX_BATCH_ITEMS, Math.floor(Number(maxItems) || PP_MAX_BATCH_ITEMS)));
+  const bd = !!boundary;
   const list = (batches || []).filter((b) => b && (b.status === 'pending' || b.status === 'failed'));
   if (!list.length) return null;
   const picked = [];
   let total = 0;
+  let cells = 0;
   let itemCount = 0;
+  const batchCells = (bt, bi) => bt + (bd ? Math.max(1, bi) : 0);
   for (const b of list) {
     const bt = Math.max(0, Math.floor(Number(b.total) || 0));
     const bi = Math.max(0, Math.floor(Number(b.itemCount) || (b.items || []).length || 0));
+    const bc = batchCells(bt, bi);
     if (!picked.length) {
-      picked.push(b); total += bt; itemCount += bi;
-      if (bt > capQty) break; // 단일 초과 배치: 그 배치 하나만 그대로 가져간다
+      picked.push(b); total += bt; cells += bc; itemCount += bi;
+      if (bc > capQty) break; // 단일 초과 배치: 그 배치 하나만 그대로 가져간다
       continue;
     }
-    if (total + bt > capQty || itemCount + bi > capItems) break;
-    picked.push(b); total += bt; itemCount += bi;
+    if (cells + bc > capQty || itemCount + bi > capItems) break;
+    picked.push(b); total += bt; cells += bc; itemCount += bi;
   }
   const map = new Map();
   picked.forEach((b) => (b.items || []).forEach((x) => {
@@ -371,13 +391,14 @@ export function takeNextPreprintChunk(batches, maxQty, maxItems) {
     if (q > 0) map.set(x.sku, (map.get(x.sku) || 0) + q);
   }));
   const items = Array.from(map.entries()).map(([sku, qty]) => ({ sku, qty }));
-  const pages = Math.max(1, Math.ceil(total / PP_PER_SHEET));
+  const pages = Math.max(1, Math.ceil(cells / PP_PER_SHEET));
   return {
     indices: picked.map((b) => b.index),
     batches: picked,
     items,
     total,
     qty: total,
+    cells,
     itemCount,
     pages,
     sheets: pages

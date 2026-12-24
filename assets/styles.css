@@ -2773,3 +2773,18 @@ div.fc-kpi:hover { border-color: var(--line); }
 @media (max-width: 900px) {
   .req-form .form-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ---------- v2.10.2: 신규·피킹 미출력 배지 · 노란 구분 칸 체크 · 밀림 경고 ---------- */
+.pick-new-badge { display: inline-block; margin-left: 5px; min-width: 16px; padding: 0 5px; border-radius: 9px; background: #1a4ed8; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center; vertical-align: 1px; }
+.pick-new-badge[hidden] { display: none; }
+.tabbtn .pick-new-badge { margin-left: 0; vertical-align: 0; }
+.tab .pick-new-badge + .tab-badge.cancel, .tab .tab-badge.cancel + .pick-new-badge { margin-left: 4px; }
+.pp-boundary { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 8px; border: 1.5px solid #e0b623; border-radius: 6px; background: #fff8d6; color: #6b4e00; font-size: 12.5px; font-weight: 800; cursor: pointer; white-space: nowrap; }
+.pp-boundary input { width: 16px; height: 16px; accent-color: #d39b00; margin: 0; }
+.pp-boundary-note { font-style: normal; font-weight: 600; font-size: 11px; color: #8a6a12; }
+.lv-boundary-warn { margin: 0 0 14px; padding: 8px 10px; border: 1.5px solid #e0b623; border-radius: 6px; background: #fff8d6; color: #6b4e00; font-size: 12px; font-weight: 700; line-height: 1.5; }
+.lv-boundary-warn[hidden] { display: none; }
+@media (max-width: 760px) {
+  .pp-boundary { white-space: normal; }
+  .pp-boundary-note { display: block; margin-top: 1px; }
+}
