@@ -1,4 +1,6 @@
 /* A4 주문서(인쇄) HTML 빌더 — 순수 함수 (node test/printsheet-test.mjs 로 검증)
+   v2.10.6: 상단 헤더(.print-top) 3블록 순서만 변경 — [번호(.print-seq) 왼쪽] · [QR+Code128(.print-qr) 가운데] · [주문서(.print-oid) 오른쪽]
+       · order.seq_no 가 없으면 .print-seq 없이 [QR] · [주문서] 자연 배치(기존 호환)
    v2.10.5 (DB 014): 상단 헤더 오른쪽 빈 공간에 출고 회차 번호 초대형 표시 — .print-seq > .p-seq-no(52~56pt)
        · 같은 수령인 추가 주문이면 숫자 바로 아래 검정 반전 배지 .p-seq-tag ('추가주문' / '추가주문 3차')
        · order.seq_no 가 없는 옛 주문은 .print-seq 영역을 그리지 않는다(기존 호환)
@@ -40,13 +42,13 @@ export function buildPrintSheetHtml(order, items, h) {
   }).join('');
   return '<div class="print-sheet">' +
     '<div class="print-top">' +
+      seqHtml +
       '<div class="print-qr">' + qrSvg(order.order_id, 5) + '<div class="print-code128">' + code128Svg(order.order_id) + '</div></div>' +
       '<div class="print-oid">' +
         '<div class="p-label">주 문 서 · FIXCON</div>' +
         '<div class="p-code">' + esc(order.order_id) + '</div>' +
         '<div class="p-time">주문 ' + esc(kstDateTimeFull(order.ordered_at)) + '</div>' +
       '</div>' +
-      seqHtml +
     '</div>' +
     '<div class="print-info">' +
       '<div class="pi-row"><span class="pi-key">수령인</span><span class="pi-val pi-em">' + esc(order.receiver_name || '') + '</span></div>' +
