@@ -102,7 +102,7 @@ const unauthorized = new Error('로그인이 만료되었습니다'); unauthoriz
 assert.equal(isNetworkError(unauthorized), false, '401 must not be treated as network error');
 
 /* ---------- 3) 프론트 비동기 폴링 · 401 갱신 정적 검증 ---------- */
-assert.ok(cfg.includes("version: '2.9.9'") || cfg.includes("version: '2.9.8'") || cfg.includes("version: '2.9.10'") || cfg.includes("version: '2.10.0'") || cfg.includes("version: '2.10.1'") || cfg.includes("version: '2.10.2'") || cfg.includes("version: '2.10.3'") || cfg.includes("version: '2.10.4'") || cfg.includes("version: '2.10.5'") || cfg.includes("version: '2.10.7'") || cfg.includes("version: '2.10.8'"), 'config version 2.9.8+');
+assert.ok(cfg.includes("version: '2.9.9'") || cfg.includes("version: '2.9.8'") || cfg.includes("version: '2.9.10'") || cfg.includes("version: '2.10.0'") || cfg.includes("version: '2.10.1'") || cfg.includes("version: '2.10.2'") || cfg.includes("version: '2.10.3'") || cfg.includes("version: '2.10.4'") || cfg.includes("version: '2.10.5'") || cfg.includes("version: '2.10.7'") || cfg.includes("version: '2.11.0'"), 'config version 2.9.8+');
 assert.ok(html.includes('assets/app.js?v=2026'), 'app.js cache busting');
 assert.ok(html.includes('assets/styles.css?v=2026'), 'styles.css cache busting');
 

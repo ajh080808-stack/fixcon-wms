@@ -35,6 +35,12 @@ import { buildPackRecipientHtml } from './lib/packrecipient.js';
 import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
 import { createSoundEngine, listSounds, soundLabel } from './lib/soundpack.js';
 import {
+  THEME_KEY, MASCOT_KEY, MASCOT_IMG_KEY, THEMES, THEME_IDS, DEFAULT_THEME_ID,
+  normalizeThemeId, themeById, getStoredTheme, applyTheme, themeToastText,
+  getMascotVisible, applyMascotVisible, validateMascotFile, getCustomMascot, setCustomMascot, clearCustomMascot,
+  applyMascotImage, renderThemeSettings, initTheme, syncSidebar
+} from './lib/themes.js';
+import {
   CR_IMAGE_BUCKET, CR_MAX_IMAGES, CR_CATEGORIES, CR_PRIORITIES, CR_TAB_OPTIONS, CR_FILTERS,
   CR_DEFAULT_PRIORITY, CR_AUTHOR_KEY, CR_OPEN_STATUSES,
   escapeHtml as crEsc, statusInfo, openCount, filterRequests, filterCounts,
@@ -698,11 +704,12 @@ async function enterApp(session) {
 }
 
 function applyPermissions() {
-  $$('#tabs .tab, #tabbar .tabbtn, .sheet-item[data-perm]').forEach((el) => {
+  $$('#tabs .tab, #tabbar .tabbtn, .sheet-item[data-perm], #fcSidebar .fc-sb-item[data-perm]').forEach((el) => {
     const perm = el.dataset.perm;
     if (perm && !can(perm)) el.hidden = true;
     else if (perm) el.hidden = false;
   });
+  syncSidebar(); // v2.11.0: 코발트 ERP 좌측 사이드바도 탭과 같은 권한으로 맞춘다
   const acc = $('#accountsSec');
   if (acc) acc.hidden = !can('is_admin');
   const ops = $('#opsPanel');
@@ -739,6 +746,7 @@ async function switchView(view) {
   $$('.view').forEach((v) => { v.hidden = v.id !== 'view-' + view; });
   $$('#tabs .tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   $$('#tabbar .tabbtn[data-view]').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  syncSidebar(); // v2.11.0: 코발트 ERP 좌측 사이드바 활성 항목·배지 동기화
   closeMobileMenu();
   try { await VIEW_LOADERS[view](); }
   catch (err) { toast(err.message || '화면을 불러오지 못했습니다', 'err', 3800); }
@@ -4899,6 +4907,7 @@ async function loadSettings() {
   $('#setAutoFocus').checked = !!device.autoFocus;
   $('#setVibe').checked = !!device.vibe;
   renderSoundSettings();
+  renderThemeSettings(); // v2.11.0: 🎨 화면 테마 설정 카드
   updateAlertButton();
   const p = state.perms || {};
   $('#myRoleInfo').textContent = p.is_admin ? '관리자' : (PERMISSION_KEYS.filter((k) => p[k]).map((k) => PERMISSION_LABELS[k]).join(' · ') || '권한 없음');
@@ -5388,6 +5397,51 @@ function bindStaticEvents() {
   });
 
   $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) switchView(b.dataset.view); });
+  /* v2.11.0: 코발트 ERP 좌측 사이드바 클릭 → 같은 화면 전환 */
+  const sideNav = $('#fcSidebar');
+  if (sideNav) sideNav.addEventListener('click', (e) => { const b = e.target.closest('.fc-sb-item'); if (b && b.dataset.themeView) switchView(b.dataset.themeView); });
+  /* v2.11.0: 🎨 화면 테마 선택기 — 클릭 즉시 data-theme 교체 + localStorage 저장 + 짧은 토스트 (API 호출 0 · 리로드 0) */
+  const themeGrid = $('#themeGrid');
+  if (themeGrid) {
+    themeGrid.addEventListener('click', (e) => {
+      const opt = e.target.closest('.theme-opt');
+      if (!opt) return;
+      const id = applyTheme(opt.dataset.themeId, document, localStorage);
+      renderThemeSettings();
+      playOk();
+      toast(themeToastText(id), '', 1600);
+    });
+  }
+  const mascotShow = $('#themeMascotShow');
+  if (mascotShow) mascotShow.addEventListener('change', (e) => {
+    const on = applyMascotVisible(!!e.target.checked, document, localStorage);
+    toast(on ? '코너 마스코트를 보여요' : '코너 마스코트를 숨겼어요', '', 1400);
+  });
+  const mascotFile = $('#themeMascotFile');
+  if (mascotFile) mascotFile.addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    const v = validateMascotFile(f);
+    if (!v.ok) { if (f) toast(v.error, 'err', 2600); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result || '');
+      if (!/^data:image\//i.test(url)) { toast('이미지 파일만 쓸 수 있어요 (PNG·JPG·WEBP)', 'err', 2400); return; }
+      if (!setCustomMascot(url, localStorage)) { toast('이 브라우저에 저장하지 못했어요 (저장 공간 부족)', 'err', 2600); return; }
+      applyMascotImage(url, document);
+      renderThemeSettings();
+      toast('내 이미지로 마스코트를 바꿨어요', 'ok', 1800);
+    };
+    reader.onerror = () => toast('이미지를 읽지 못했어요', 'err', 2400);
+    reader.readAsDataURL(f);
+  });
+  const mascotReset = $('#themeMascotReset');
+  if (mascotReset) mascotReset.addEventListener('click', () => {
+    clearCustomMascot(localStorage);
+    applyMascotImage('', document);
+    renderThemeSettings();
+    toast('기본 마스코트로 되돌렸어요', '', 1600);
+  });
   $('#tabbar').addEventListener('click', (e) => {
     const b = e.target.closest('.tabbtn'); if (!b) return;
     if (b.id === 'btnMobileMenu') { const m = $('#mobileMenu'); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); return; }
@@ -6240,6 +6294,7 @@ function openBulkLabelModal(sku) {
    ===================================================================== */
 async function init() {
   bindStaticEvents();
+  initTheme(); // v2.11.0: 저장된 화면 테마·마스코트·코발트 ERP 사이드바 (첫 페인트 전 적용은 head 인라인 스크립트)
   initGlobalScanner();
   try {
     const { data } = await sb.auth.getSession();

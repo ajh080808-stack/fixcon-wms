@@ -6,12 +6,26 @@
 <meta name="theme-color" content="#0e1419" />
 <meta name="description" content="픽스콘 도매 출고센터 v2 — 주문서 피킹 · 발송 대기 · 2차 검수 · 라벨 · 재고" />
 <title>픽스콘 출고센터</title>
+<script>
+/* v2.11.0: 저장된 화면 테마를 첫 페인트 전에 즉시 적용 — FOUC(깜빡임) 방지.
+   키·값은 assets/lib/themes.js 와 같다(기본값 default · 잘못된 값이면 default). */
+(function () {
+  try {
+    var t = localStorage.getItem('fc_wms_theme_v1');
+    var ok = ['default', 'clean-light', 'studio-neutral', 'pro-dark', 'cobalt-erp', 'pink-cat'];
+    if (!t || ok.indexOf(t) < 0) t = 'default';
+    document.documentElement.setAttribute('data-theme', t);
+    if (localStorage.getItem('fc_wms_theme_mascot_v1') === '0') document.documentElement.setAttribute('data-theme-mascot', 'off');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'default'); }
+})();
+</script>
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261224k" />
+<link rel="stylesheet" href="assets/styles.css?v=20261224l" />
+<link rel="stylesheet" href="assets/themes.css?v=20261224l" />
 </head>
 <body class="auth-locked">
 
@@ -43,6 +57,7 @@
 
 <header class="appbar">
   <div class="brand" id="brandHome" role="button" tabindex="0" aria-label="신규·피킹으로 이동">
+    <span class="fc-mascot-avatar" aria-hidden="true"><img id="fcAvatarImg" src="assets/img/pink-cat-mascot.png" alt="" draggable="false" /></span>
     <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M3 8.2 12 3l9 5.2v7.6L12 21l-9-5.2V8.2Z" />
       <path d="M3 8.2 12 13.4l9-5.2M12 13.4V21" />
@@ -84,6 +99,37 @@
   <button class="tab" data-view="settings" type="button">설정</button>
   <button class="tab" data-view="requests" type="button">수정 요청<span class="tab-badge" data-req-badge hidden></span></button>
 </nav>
+
+<!-- v2.11.0: 인더스트리얼 코발트 ERP 테마 전용 좌측 사이드바 (기본·다른 테마에서는 숨김, 인쇄 제외) -->
+<aside class="fc-sidebar" id="fcSidebar" aria-label="좌측 내비게이션">
+  <div class="fc-sb-brand">
+    <span class="fc-sb-logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.2 12 3l9 5.2v7.6L12 21l-9-5.2V8.2Z" /><path d="M3 8.2 12 13.4l9-5.2M12 13.4V21" /></svg></span>
+    <div class="fc-sb-title"><b>픽스콘</b><span>출고센터</span></div>
+  </div>
+  <div class="fc-sb-group">출고</div>
+  <nav class="fc-sb-nav">
+    <button class="fc-sb-item active" type="button" data-theme-view="pick" data-perm="can_outbound">신규·피킹<span class="fc-sb-badge" hidden></span></button>
+    <button class="fc-sb-item" type="button" data-theme-view="pack" data-perm="can_outbound">상품 포장</button>
+    <button class="fc-sb-item" type="button" data-theme-view="ready" data-perm="can_outbound">발송 대기</button>
+    <button class="fc-sb-item" type="button" data-theme-view="done" data-perm="can_outbound">완료·발송내역</button>
+  </nav>
+  <div class="fc-sb-group">재고·관리</div>
+  <nav class="fc-sb-nav">
+    <button class="fc-sb-item" type="button" data-theme-view="stock">재고</button>
+    <button class="fc-sb-item" type="button" data-theme-view="inbound">입고·라벨</button>
+    <button class="fc-sb-item" type="button" data-theme-view="returns" data-perm="can_outbound">고유번호·반품</button>
+    <button class="fc-sb-item" type="button" data-theme-view="logs">입출고 내역</button>
+  </nav>
+  <div class="fc-sb-group">시스템</div>
+  <nav class="fc-sb-nav">
+    <button class="fc-sb-item" type="button" data-theme-view="settings">설정</button>
+    <button class="fc-sb-item" type="button" data-theme-view="requests">수정 요청<span class="fc-sb-badge" hidden></span></button>
+  </nav>
+  <div class="fc-sb-foot">
+    <div class="fc-sb-conn"><i aria-hidden="true"></i><span id="fcSbConn">연결 상태</span></div>
+    <div class="fc-sb-user" id="fcSbUser">픽스콘 출고센터</div>
+  </div>
+</aside>
 
 <main class="main">
 
@@ -649,6 +695,28 @@
       <div class="setting-row"><div><div class="setting-label">진동</div><div class="dim small">모바일에서 통과/오류를 진동으로 알립니다</div></div><label class="switch"><input type="checkbox" id="setVibe" /><span></span></label></div>
     </div>
 
+    <!-- v2.11.0: 🎨 화면 테마 설정 (기본 + 시안 A~E 5종 선택기 · 이 PC 브라우저에만 저장) -->
+    <div class="panel panel-pad theme-card-setting" id="themeSettingCard" style="margin-top:14px">
+      <div class="panel-head">
+        <div class="panel-head-title">
+          <h2 class="panel-title">🎨 화면 테마 설정</h2>
+          <span class="dim small">이 PC 브라우저에만 적용돼요. 작업대마다 원하는 테마로 골라 쓰세요</span>
+        </div>
+        <span class="badge blue" id="themeCurrentBadge">사용 중: 기본 (현재 그대로)</span>
+      </div>
+      <div class="theme-grid" id="themeGrid" role="radiogroup" aria-label="화면 테마 선택"></div>
+      <div class="theme-extra" id="themeMascotExtra">
+        <div class="theme-extra-title">🐱 딸기우유 핑크 리본 캣 전용 · 우측 아래 코너 마스코트</div>
+        <div class="theme-extra-row">
+          <label class="theme-check"><input type="checkbox" id="themeMascotShow" checked /><span>코너 마스코트 보이기</span></label>
+          <label class="btn small theme-file-btn"><input type="file" id="themeMascotFile" accept="image/*" hidden />내 이미지로 바꾸기</label>
+          <button class="btn small ghost" id="themeMascotReset" type="button">기본 마스코트로 초기화</button>
+          <span class="dim small" id="themeMascotState">기본 마스코트 사용 중</span>
+        </div>
+      </div>
+      <div class="dim small theme-note">기본값은 기존 테마 그대로예요. 설정은 이 PC 브라우저에 따로 저장되고, 주문서/라벨지 인쇄는 항상 흑백으로 나와요.</div>
+    </div>
+
     <!-- v2.10.8: 🔔 스캔 알림 소리 설정 (초록색·검수 완료·빨간색 알림음 선택 + 한국어 목소리 + 볼륨) -->
     <div class="panel panel-pad sound-card" id="soundSettingCard" style="margin-top:14px">
       <div class="panel-head">
@@ -732,6 +800,8 @@
 </div>
 
 <div id="printRoot" class="print-root"></div>
+<!-- v2.11.0: 딸기우유 핑크 리본 캣 테마 전용 코너 마스코트 (다른 테마·인쇄에서는 숨김, pointer-events: none) -->
+<div class="fc-mascot" id="fcMascot" aria-hidden="true"><img id="fcMascotImg" src="assets/img/pink-cat-mascot.png" alt="" draggable="false" /></div>
 <div id="flash" class="flash" aria-live="assertive"></div>
 <div id="modalRoot"></div>
 <div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
@@ -741,6 +811,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261224k"></script>
+<script type="module" src="assets/app.js?v=20261224l"></script>
 </body>
 </html>

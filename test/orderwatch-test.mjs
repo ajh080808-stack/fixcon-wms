@@ -260,9 +260,9 @@ assert.deepEqual(stockFilterToBulk({ cat1: '1', prefix: '(정)', search: '' }), 
 // =====================================================================
 // 정적 검증: app.js / index.html / styles.css / config.js
 // =====================================================================
-assert.ok(cfg.includes("version: '2.10.8'"), 'config version 2.10.7');
-assert.ok(html.includes('assets/app.js?v=20261224k'), 'app.js cache busting 20261224k');
-assert.ok(html.includes('assets/styles.css?v=20261224k'), 'styles.css cache busting 20261224k');
+assert.ok(cfg.includes("version: '2.11.0'"), 'config version 2.10.7');
+assert.ok(html.includes('assets/app.js?v=20261224l'), 'app.js cache busting 20261224l');
+assert.ok(html.includes('assets/styles.css?v=20261224l'), 'styles.css cache busting 20261224l');
 
 // orderwatch 연결
 assert.ok(app.includes("from './lib/orderwatch.js'"), 'orderwatch import');

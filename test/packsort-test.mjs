@@ -254,8 +254,8 @@ assert.ok(app.includes('v2.10.4: DB 013 이 자동 복귀시킨 묶음'), 'loadP
 assert.ok(!app.includes('합쳐진 묶음만 맨 위'), 'old Tier 0 comment removed');
 assert.ok(app.includes("const PACK_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '검수·포장 완료']];"), 'PACK_FILTERS unchanged');
 assert.ok(html.includes('id="packSortNote"') && html.includes('정렬: 발송 대기 복귀 건 맨 위 / 나머지 첫 주문 피킹 순 고정'), 'index.html sort note updated (v2.10.4)');
-assert.ok(cfg.includes("version: '2.10.8'"), 'config version 2.10.7');
-assert.ok(html.includes('assets/app.js?v=20261224k') && html.includes('assets/styles.css?v=20261224k'), 'cache busting 20261224k');
+assert.ok(cfg.includes("version: '2.11.0'"), 'config version 2.10.7');
+assert.ok(html.includes('assets/app.js?v=20261224l') && html.includes('assets/styles.css?v=20261224l'), 'cache busting 20261224l');
 
 // v2.10.4 연결: loadPack 토스트 · renderPack 복귀 배지 · styles
 assert.ok(app.includes('fc_auto_pair_scan'), 'loadPack calls fc_auto_pair_scan');

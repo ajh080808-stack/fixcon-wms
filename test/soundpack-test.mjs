@@ -235,8 +235,8 @@ assert.ok(html.includes('id="btnSoundTestOk"') && html.includes('id="btnSoundTes
 assert.ok(html.includes('선택한 소리 바로 테스트:'), '테스트 라벨');
 assert.ok(html.includes('설정은 이 PC 브라우저에 자동 저장돼요. 작업대마다 편한 소리로 고르실 수 있어요!'), '안내 문구');
 assert.ok(html.includes('id="btnPackSoundLink"') && html.includes('🔔 소리 바꾸기'), '[상품 포장] 소리 바꾸기 링크');
-assert.ok(html.includes('assets/app.js?v=20261224k') && html.includes('assets/styles.css?v=20261224k'), '캐시 버스팅 20261224k');
-assert.ok(cfg.includes("version: '2.10.8'"), 'config version 2.10.8');
+assert.ok(html.includes('assets/app.js?v=20261224l') && html.includes('assets/styles.css?v=20261224l'), '캐시 버스팅 20261224l');
+assert.ok(cfg.includes("version: '2.11.0'"), 'config version 2.11.0');
 assert.ok(guide.includes('🔔 스캔 알림 소리 설정'), 'guide.js 한 줄 반영');
 assert.ok(css.includes('.sound-grid') && css.includes('.sound-chip') && css.includes('.sound-card-flash') && css.includes('.pack-sound-row'), 'CSS 반영');
 assert.ok(!/https?:\/\//.test(soundpack), 'soundpack.js 외부 링크 없음');
