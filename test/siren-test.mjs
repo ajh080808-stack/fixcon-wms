@@ -46,10 +46,10 @@ assert.ok(html.includes('id="btnTestSiren"'), 'siren test button in index.html')
 assert.ok(html.includes('오류 싸이렌 테스트'), 'siren test button label');
 assert.ok(app.includes("#btnTestSiren"), 'siren test button binding in app.js');
 
-// v2.10.2 버전 · 캐시 버스팅 (v2.9.10 싸이렌·검수 패널 유지)
-assert.ok(cfg.includes("version: '2.10.2'"), 'config version 2.10.2');
-assert.ok(html.includes('assets/app.js?v=20261224e'), 'app.js cache busting 20261224e');
-assert.ok(html.includes('assets/styles.css?v=20261224e'), 'styles.css cache busting 20261224e');
+// v2.10.3 버전 · 캐시 버스팅 (v2.9.10 싸이렌·검수 패널 유지)
+assert.ok(cfg.includes("version: '2.10.3'"), 'config version 2.10.3');
+assert.ok(html.includes('assets/app.js?v=20261224f'), 'app.js cache busting 20261224f');
+assert.ok(html.includes('assets/styles.css?v=20261224f'), 'styles.css cache busting 20261224f');
 assert.ok(html.includes('약 0.7초'), 'settings siren description updated to ~0.7s');
 
 console.log('siren-test OK');

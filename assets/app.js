@@ -1437,7 +1437,8 @@ async function reloadActiveTab() {
 async function loadPack() {
   // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
   try { await rpc('fc_auto_pair_scan', {}); } catch (e) {}
-  // v2.10.1: 방금 찍은 주문이 위로 오도록 내림차순(LIFO)으로 500장까지 읽는다(현장 수정 요청 #16)
+  // v2.10.1 → v2.10.3: 방금 찍은 주문이 위로 오도록 내림차순(LIFO)으로 500장까지 읽는다(현장 수정 요청 #16·재혁 님 자리 고정)
+  //   화면 순서는 renderPack() 의 sortPackCards 가 카드별 '첫 주문 피킹 시각(min)' 내림차순으로 고정한다.
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
     .order('picked_at', { ascending: false, nullsFirst: false })
@@ -1531,7 +1532,7 @@ function renderPack() {
     if (!shipMatch(null, [ord])) return;
     cards.push({ kind: 'single', orders: [ord], links: [] });
   });
-  // v2.10.1: 합쳐진 묶음만 맨 위(최근 합쳐진 순), 일반 주문은 방금 찍은 순(LIFO, 밑에서부터 위로) — assets/lib/packsort.js
+  // v2.10.3: 첫 주문 피킹 순 고정 — 추가 주문이 합쳐져도 맨 위로 올라가지 않고 원래 자리 유지 (기준 = 카드 안 주문들의 picked_at 최소값) — assets/lib/packsort.js
   cards = sortPackCards(cards);
 
   const wrap = $('#packList');

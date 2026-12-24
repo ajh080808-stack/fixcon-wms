@@ -1,15 +1,18 @@
 /* 상품 포장(PACKED 대기 = PICKED) 카드 정렬 — 순수 함수 (node test/packsort-test.mjs 로 검증)
    v2.9.9: 1차 피킹을 "먼저 찍은 순(FIFO)"으로 보여 주고, 추가 주문이 합쳐진 묶음만 맨 위로 올린다.
-   v2.10.1 (현장 수정 요청 #16 · 윤민주 "밑에서부터 위로"): 일반 주문을 방금 찍은 순(LIFO)으로 뒤집는다.
-     피킹하면 새 주문서가 맨 위에 쌓이고, 먼저 찍은 주문은 아래로 내려간다(밑에서부터 위로 쌓이는 순서).
-   - Tier 0 (합쳐진 묶음): kind === 'group' && orders.length >= 2
-       · 가장 최근에 합쳐진 시각 내림차순(DESC) — 변경 없음
-       · 합쳐진 시각 = max(links.linked_at, orders.picked_at || stage_updated_at || ordered_at)
-       · fc_shipments.updated_at 은 송장 입력 등에서도 바뀌므로 넣지 않는다(합쳐질 때만 위로)
-       · 동률: shipment_id DESC
-   - Tier 1 (일반): 단건(kind === 'single') + 1장짜리 송장 패키지(kind === 'group' && orders.length === 1)
-       · 방금 찍은 시각(picked_at || stage_updated_at || ordered_at) 내림차순(DESC, LIFO)
-       · 동률: order_id DESC
+   v2.10.1 (현장 수정 요청 #16 · 윤민주 "밑에서부터 위로"): 방금 찍은 게 위로 오는 내림차순(DESC)으로 뒤집는다.
+   v2.10.3 (재혁 님): "추가해서 합쳐져서 맨 위로 올라가던거 하지말고 완전 고정" —
+     Tier 0(합쳐진 묶음 맨 위)을 완전히 없앤다. 모든 카드(단건 · 1장짜리 송장 패키지 · 2장 이상 합쳐진 묶음)를
+     똑같은 기준 하나로 정렬한다.
+   - 카드 기준 시각 `cardAnchorTimeMs(card)` = 카드에 들어 있는 주문들의 피킹 시각
+       `pickSortTimeMs(o)` = picked_at → stage_updated_at → ordered_at 중
+     **가장 이른(min) 시각**. (그 카드가 포장으로 처음 넘어온 시각)
+       · 주문 A(14:00) + 추가 주문 C(14:20)가 한 묶음이 되어도 기준 시각 = min(14:00, 14:20) = 14:00
+       · 송장 입력(fc_shipments.updated_at) · linked_at(짝짓기 링크 생성) · 추가 주문 편입 · 2차 검수 초기화
+         어느 것도 기준 시각에 들어가지 않으므로 자리가 1픽셀도 바뀌지 않는다.
+   - 카드 기준 주문 `cardAnchorOrderId(card)` = 기준 시각이 가장 이른 주문(동률이면 order_id 최소)의 order_id.
+   - 정렬 방향: 기준 시각 **내림차순(DESC)** — 방금 피킹한 게 위, 먼저 포장으로 넘어간 게 아래(v2.10.1 "밑에서부터 위로").
+     시각이 없는 카드는 맨 뒤, 동률은 기준 order_id DESC.
    입력 카드는 renderPack() 이 만드는 { kind, ship, links, orders } 모양 그대로다. */
 
 function toMs(v) {
@@ -24,26 +27,15 @@ export function pickSortTimeMs(ord) {
   return toMs(ord.picked_at) ?? toMs(ord.stage_updated_at) ?? toMs(ord.ordered_at);
 }
 
-/* 합쳐진 묶음의 "최근 합쳐진 시각": 링크의 linked_at + 묶인 주문들의 피킹 시각 중 가장 늦은 값 */
-export function groupMergeTimeMs(card) {
-  const links = (card && card.links) || [];
+/* 카드의 기준 시각 = 카드에 들어 있는 주문들의 피킹 시각 중 가장 이른(min) 값. 시각이 하나도 없으면 null */
+export function cardAnchorTimeMs(card) {
   const orders = (card && card.orders) || [];
-  let max = null;
-  links.forEach((l) => {
-    const t = toMs(l && l.linked_at);
-    if (t != null && (max == null || t > max)) max = t;
-  });
+  let min = null;
   orders.forEach((o) => {
     const t = pickSortTimeMs(o);
-    if (t != null && (max == null || t > max)) max = t;
+    if (t != null && (min == null || t < min)) min = t;
   });
-  return max;
-}
-
-/* 0 = 합쳐진 묶음(맨 위), 1 = 일반(단건 · 1장짜리 송장 패키지) */
-export function packCardTier(card) {
-  const n = card && Array.isArray(card.orders) ? card.orders.length : 0;
-  return card && card.kind === 'group' && n >= 2 ? 0 : 1;
+  return min;
 }
 
 function cmpIdsAsc(a, b) {
@@ -58,40 +50,34 @@ function cmpIdsDesc(a, b) {
   return sa < sb ? 1 : sa > sb ? -1 : 0;
 }
 
-function numId(v) {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
+/* 카드의 기준 주문 = 기준 시각이 가장 이른 주문(동률이면 order_id 최소). 주문이 없으면 '' */
+export function cardAnchorOrderId(card) {
+  const orders = ((card && card.orders) || []).filter(Boolean);
+  if (!orders.length) return '';
+  let bestT = null;
+  let bestId = null;
+  orders.forEach((o) => {
+    const t = pickSortTimeMs(o);
+    const id = o.order_id == null ? '' : String(o.order_id);
+    if (bestId == null) { bestT = t; bestId = id; return; }
+    if (t == null) return; // 시각 없는 주문은 기준 주문이 될 수 없다
+    if (bestT == null || t < bestT || (t === bestT && cmpIdsAsc(id, bestId) < 0)) {
+      bestT = t; bestId = id;
+    }
+  });
+  return bestId == null ? '' : bestId;
 }
 
 /* 정렬 비교자: 음수 = a 먼저, 양수 = b 먼저 */
 export function comparePackCards(a, b) {
-  const ta = packCardTier(a);
-  const tb = packCardTier(b);
-  if (ta !== tb) return ta - tb;
-
-  if (ta === 0) {
-    // Tier 0: 최근 합쳐진 시각 DESC (시각 없음은 뒤로)
-    const ma = groupMergeTimeMs(a);
-    const mb = groupMergeTimeMs(b);
-    if (ma !== mb) {
-      if (ma == null) return 1;
-      if (mb == null) return -1;
-      return mb - ma;
-    }
-    return numId(b && b.ship && b.ship.shipment_id) - numId(a && a.ship && a.ship.shipment_id);
+  const ta = cardAnchorTimeMs(a);
+  const tb = cardAnchorTimeMs(b);
+  if (ta !== tb) {
+    if (ta == null) return 1;   // 기준 시각 없는 카드는 맨 뒤
+    if (tb == null) return -1;
+    return tb - ta;             // 최신이 위 (DESC — 먼저 넘어온 주문이 아래)
   }
-
-  // Tier 1 (v2.10.1): 방금 찍은 시각 DESC (LIFO — 방금 찍은 게 위, 시각 없음은 뒤로) → order_id DESC
-  const oa = a && a.orders && a.orders[0];
-  const ob = b && b.orders && b.orders[0];
-  const pa = pickSortTimeMs(oa);
-  const pb = pickSortTimeMs(ob);
-  if (pa !== pb) {
-    if (pa == null) return 1;
-    if (pb == null) return -1;
-    return pb - pa;
-  }
-  return cmpIdsDesc(oa && oa.order_id, ob && ob.order_id);
+  return cmpIdsDesc(cardAnchorOrderId(a), cardAnchorOrderId(b));
 }
 
 /* 카드 배열을 정렬한 새 배열을 돌려준다(원본 불변) */

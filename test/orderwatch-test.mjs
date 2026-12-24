@@ -15,7 +15,7 @@ import {
   buildPreprintQueueBatches, preprintSummary, takeNextPreprintChunk, stockFilterToBulk
 } from '../assets/lib/bulklabel.js';
 
-/* v2.10.2
+/* v2.10.3
    ① 신규 주문 자동 갱신 — orderwatch.js (시그니처 · 백오프 · 미출력 배지)
    ② 예비 스티커 노란 구분 칸 포함(1장 279매 · 2장 559매 · singleCellBoundary · 밀림 경고)
    ③ [재고] 탭 접두어 필터 승계 */
@@ -260,9 +260,9 @@ assert.deepEqual(stockFilterToBulk({ cat1: '1', prefix: '(정)', search: '' }), 
 // =====================================================================
 // 정적 검증: app.js / index.html / styles.css / config.js
 // =====================================================================
-assert.ok(cfg.includes("version: '2.10.2'"), 'config version 2.10.2');
-assert.ok(html.includes('assets/app.js?v=20261224e'), 'app.js cache busting 20261224e');
-assert.ok(html.includes('assets/styles.css?v=20261224e'), 'styles.css cache busting 20261224e');
+assert.ok(cfg.includes("version: '2.10.3'"), 'config version 2.10.3');
+assert.ok(html.includes('assets/app.js?v=20261224f'), 'app.js cache busting 20261224f');
+assert.ok(html.includes('assets/styles.css?v=20261224f'), 'styles.css cache busting 20261224f');
 
 // orderwatch 연결
 assert.ok(app.includes("from './lib/orderwatch.js'"), 'orderwatch import');
@@ -328,4 +328,4 @@ assert.ok(app.includes("bindPrefixSelect('stockPrefix', state.stock"), 'stock pr
 assert.ok(app.includes('state.bulk.prefix = b.prefix || \'\';'), 'stock->bulk prefix carry');
 assert.ok(/stock: \{ page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '',/.test(app), 'state.stock.prefix');
 
-console.log('orderwatch-test PASSED (v2.10.2: orderwatch + 예비 스티커 279매 boundary + 재고 접두어)');
+console.log('orderwatch-test PASSED (v2.10.3: orderwatch + 예비 스티커 279매 boundary + 재고 접두어)');
