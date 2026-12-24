@@ -2670,6 +2670,10 @@ div.fc-kpi:hover { border-color: var(--line); }
 .ready-group.no-tracking { border-left-color: #0f766e; }
 .ready-group.tracked { border-left-color: #6d28d9; }
 .ready-group.sel { box-shadow: 0 0 0 2px #2563eb55; }
+/* v2.10.4: 발송 대기에서 자동 복귀한 묶음 — 맨 위 + 주황/빨강 강조 테두리 + 상단 배지 */
+.ready-group.auto-reopened { border-color: #ea580c; border-left-color: #dc2626; background: #fff7ed; box-shadow: 0 0 0 2px #fb923c66; }
+.ready-group.auto-reopened .grp-chip { background: #c2410c; }
+.auto-reopened-banner { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; padding: 7px 10px; border-radius: 4px; background: #ffedd5; border: 1px solid #fdba74; color: #9a3412; font-size: 13px; font-weight: 800; line-height: 1.35; word-break: keep-all; overflow-wrap: anywhere; }
 .ready-pick { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 800; padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); cursor: pointer; }
 .ready-pick input { width: 16px; height: 16px; }
 .handoff-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 8px; border: 1px dashed #0f766e; border-radius: 5px; background: #f0fdfa; }

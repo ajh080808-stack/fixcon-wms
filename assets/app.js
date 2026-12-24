@@ -29,7 +29,7 @@ import {
 import { listPrefixOptions, matchesNamePrefix } from './lib/nameprefix.js';
 import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.js';
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
-import { sortPackCards } from './lib/packsort.js';
+import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
 import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
 import {
@@ -252,7 +252,7 @@ const state = {
   loaded: { inbound: false, labels: false, returns: false, logs: false, accounts: false, settings: false },
   inboundSubtab: 'in',
   pick: { orders: [], items: [], cancels: [], filter: 'all', search: '', loaded: false, ctx: null },
-  pack: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), cancels: [], filter: 'all', search: '', verify: null, movedCount: 0 },
+  pack: { orders: [], items: [], links: [], shipments: new Map(), selected: new Set(), cancels: [], filter: 'all', search: '', verify: null, movedCount: 0, reopenedSeen: null, reopenedBaseline: false },
   ready: { orders: [], items: [], links: [], shipments: new Map(), cancels: [], filter: 'all', search: '', selected: new Set(), handoff: {} },
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [] },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false },
@@ -1436,9 +1436,16 @@ async function reloadActiveTab() {
 
 async function loadPack() {
   // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
-  try { await rpc('fc_auto_pair_scan', {}); } catch (e) {}
+  // v2.10.4(DB 013): 발송 대기(PACKED · READY_NO_TRACKING)까지 넘어간 묶음과 같은 수령인 이름의 추가 주문이
+  //   들어오면 fc_auto_pair_scan 이 그 묶음을 상품 포장(OPEN)으로 자동 복귀시킨다(송장 유지 · 재검수 초기화).
+  //   반환 reopened = 이번 스캔에서 자동 복귀시킨 건수. (pick 트리거가 먼저 복귀시키면 0 일 수 있다)
+  let pairRes = null;
+  try { pairRes = await rpc('fc_auto_pair_scan', {}); } catch (e) {}
+  const scanReopened = Math.max(0, Number(pairRes && pairRes.reopened) || 0);
   // v2.10.1 → v2.10.3: 방금 찍은 주문이 위로 오도록 내림차순(LIFO)으로 500장까지 읽는다(현장 수정 요청 #16·재혁 님 자리 고정)
   //   화면 순서는 renderPack() 의 sortPackCards 가 카드별 '첫 주문 피킹 시각(min)' 내림차순으로 고정한다.
+  //   v2.10.4: DB 013 이 자동 복귀시킨 묶음(reopened_reason='AUTO_MERGE' · reopened_at)만 맨 위(Tier 0)로 올린다.
+  //   fc_shipments 는 select('*') 라 reopened_at · reopened_reason 이 그대로 내려온다.
   const { data: orders, error } = await sb.from('fc_orders').select('*')
     .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
     .order('picked_at', { ascending: false, nullsFirst: false })
@@ -1475,7 +1482,26 @@ async function loadPack() {
   // 없어진 주문은 선택에서 제거
   const idSet = new Set(ids);
   state.pack.selected = new Set(Array.from(state.pack.selected).filter((id) => idSet.has(id)));
+  // v2.10.4: 발송 대기 자동 복귀 토스트 — 딱 1회
+  //   · 카드 키 = shipment_id + ':' + reopened_at (같은 복귀는 한 번만 알림 · 재포장 뒤 다시 복귀하면 새 시각이라 다시 알림)
+  //   · 첫 로드 때 이미 남아 있던 복귀 카드는 baseline 으로 Set 에 넣기만 하고 토스트는 띄우지 않는다(카드 배지만).
+  //   · fc_auto_pair_scan 이 reopened > 0 으로 잡은 건은 같은 Set 에 미리 넣어 중복 토스트를 막는다.
+  const reopenedKeys = ships.filter((s) => isAutoReopenedShip(s)).map((s) => s.shipment_id + ':' + s.reopened_at);
+  const seenReopened = state.pack.reopenedSeen || (state.pack.reopenedSeen = new Set());
+  let reopenToast = 0;
+  if (!state.pack.reopenedBaseline) {
+    state.pack.reopenedBaseline = true;
+    reopenedKeys.forEach((k) => seenReopened.add(k));
+    if (scanReopened > 0) reopenToast = scanReopened;
+  } else {
+    const fresh = reopenedKeys.filter((k) => !seenReopened.has(k));
+    reopenedKeys.forEach((k) => seenReopened.add(k));
+    reopenToast = Math.max(fresh.length, scanReopened);
+  }
   renderPack();
+  if (reopenToast > 0) {
+    toast('발송 대기 ' + reopenToast + '건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 재검수 필요)', 'ok', 5200);
+  }
 }
 
 function packGroupData() {
@@ -1589,13 +1615,19 @@ function packCardHtml(c) {
   }
   const ship = c.ship || {};
   const cls = 'grp-c' + (Number(ship.shipment_id || 0) % 8);
+  // v2.10.4: 발송 대기에서 자동 복귀한 묶음 — 눈에 띄는 테두리 + 상단 배지(송장 유지 · 재검수 필요)
+  const reopened = isAutoReopenedCard(c);
+  const reopenedBanner = reopened
+    ? '<div class="auto-reopened-banner" data-auto-reopened-banner="1">🔄 발송 대기에서 복귀 · 추가 주문 합쳐짐 (송장 유지 · 재검수 필요)</div>'
+    : '';
   const verifiedCount = c.links.filter((l) => l.verified_at).length;
   const total = c.orders.length;
   const st = ship.status === 'PACKED' ? '<span class="badge ok">검수 완료</span>' : (verifiedCount ? '<span class="badge blue">검수 ' + verifiedCount + '/' + total + '</span>' : '<span class="badge warn">검수 전</span>');
   const pairBadge = ship.pair_mode === 'AUTO'
     ? '<span class="badge auto" title="정규화된 수령인 이름만으로 자동 짝짓기 — 연락처·주소가 달라도 묶일 수 있으니 확인 후 필요하면 [짝짓기 해제]">수령인 이름 자동 짝짓기</span>'
     : '<span class="badge manual" title="체크박스로 직접 선택해 짝지은 묶음입니다">수동 짝짓기</span>';
-  return '<div class="ready-group ' + cls + '" data-pack-card="ship:' + esc(ship.shipment_id) + '" data-pair-mode="' + esc(ship.pair_mode || 'MANUAL') + '">' +
+  return '<div class="ready-group ' + cls + (reopened ? ' auto-reopened' : '') + '" data-pack-card="ship:' + esc(ship.shipment_id) + '" data-pair-mode="' + esc(ship.pair_mode || 'MANUAL') + '"' + (reopened ? ' data-auto-reopened="1"' : '') + '>' +
+    reopenedBanner +
     '<div class="ready-group-head">' +
       '<span class="grp-chip">묶음 #' + esc(ship.shipment_id) + ' · ' + total + '장</span>' +
       pairBadge +

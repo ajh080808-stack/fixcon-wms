@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  pickSortTimeMs, cardAnchorTimeMs, cardAnchorOrderId, comparePackCards, sortPackCards
+  pickSortTimeMs, cardAnchorTimeMs, cardAnchorOrderId, comparePackCards, sortPackCards,
+  isAutoReopenedShip, isAutoReopenedCard
 } from '../assets/lib/packsort.js';
 
-/* v2.10.3 상품 포장 탭 정렬 (재혁 님: "추가해서 합쳐져서 맨 위로 올라가던거 하지말고 완전 고정")
-   - Tier 0(합쳐진 묶음 맨 위) 완전 제거.
-   - 모든 카드(단건 · 1장짜리 송장 패키지 · 2장 이상 묶음)가 같은 기준 하나로 정렬:
-       기준 시각 cardAnchorTimeMs = 카드 안 주문들의 pickSortTimeMs(picked_at → stage_updated_at → ordered_at) 중 min
-       기준 주문 cardAnchorOrderId = 기준 시각이 가장 이른 주문(동률이면 order_id 최소)
-       정렬 = 기준 시각 DESC(방금 피킹한 게 위), 시각 없음 맨 뒤, 동률은 기준 order_id DESC */
+/* v2.10.4 상품 포장 탭 정렬 (재혁 님: "발송 대기까지 넘긴 물건이 또 추가가 들어와서 ... 다시 포장으로 오고 합쳐지고
+   송장번호도 동일하게 ... 얘는 순서를 맨 위로")
+   - Tier 0(자동 복귀 건만!) = DB 013 이 reopened_reason='AUTO_MERGE' · reopened_at 을 찍은 묶음 카드만 맨 위,
+       reopened_at DESC (동률 shipment_id DESC).
+   - Tier 1(나머지 전부 — 단건 · 1장짜리 송장 · 일반 OPEN 합쳐짐 · 수동 되돌리기) = v2.10.3 그대로
+       cardAnchorTimeMs = min(picked_at) DESC (첫 주문 자리 완전 고정).
+   아래 v2.10.3 케이스(1~7 앞부분)는 그대로 유지되고, v2.10.4 케이스가 추가된다. */
 
 function ord(id, t, extra) {
   return { order_id: id, picked_at: t, stage_updated_at: null, ordered_at: null, ...(extra || {}) };
@@ -183,28 +185,94 @@ const ids = (cards) => cards.map((c) => (c.kind === 'single' ? 'S:' + c.orders[0
   assert.deepEqual(ids(sortPackCards(all)), ['G:901', 'G:900', 'S:J4']);
 }
 
-// 7) app.js · index.html · config.js 연결(정적)
+// 8) v2.10.4 — 발송 대기 자동 복귀 카드만 맨 위(Tier 0) · 나머지는 v2.10.3 그대로(원래 자리 고정)
+{
+  const A = ord('20261224-0001', kst(14, 0));
+  const B = ord('20261224-0002', kst(14, 10));
+  const C = ord('20261224-0003', kst(14, 20));
+  const D = ord('20261224-0004', kst(14, 30));
+  // 일반 OPEN 합쳐짐 A+C (복귀 아님)
+  const AC = group(500, [A, C], [
+    { order_id: '20261224-0001', linked_at: kst(14, 0) },
+    { order_id: '20261224-0003', linked_at: kst(14, 20) },
+  ], { status: 'OPEN', tracking_no: null, reopened_at: null, reopened_reason: null });
+  // 발송 대기에서 자동 복귀한 R(#900) — 첫 주문은 13:00 (가장 이르지만) 그래도 Tier 0 라서 맨 위, 송장 유지
+  const R = group(900, [ord('20261224-0009', kst(13, 0)), ord('20261224-0010', kst(14, 40))], [
+    { order_id: '20261224-0009', linked_at: kst(13, 0) },
+    { order_id: '20261224-0010', linked_at: kst(14, 40) },
+  ], { status: 'OPEN', tracking_no: '45878208843', reopened_at: kst(14, 40), reopened_reason: 'AUTO_MERGE' });
+  // 수동 [상품 포장으로 되돌리기] 된 묶음 M — reopened_* 없음(원래 자리 고정)
+  const M = group(600, [ord('20261224-0006', kst(14, 25))], [
+    { order_id: '20261224-0006', linked_at: kst(14, 0) },
+  ], { status: 'OPEN', tracking_no: '45878208899', reopened_at: null, reopened_reason: null });
+
+  assert.equal(isAutoReopenedShip(R.ship), true);
+  assert.equal(isAutoReopenedCard(R), true);
+  assert.equal(isAutoReopenedCard(AC), false);
+  assert.equal(isAutoReopenedCard(M), false);
+  assert.equal(isAutoReopenedCard(single(D)), false);
+  assert.equal(isAutoReopenedCard({ kind: 'single', ship: R.ship, orders: [D] }), false, 'single 카드는 ship 가 있어도 복귀 Tier 0 아님');
+  assert.equal(isAutoReopenedShip({ reopened_reason: 'AUTO_MERGE', reopened_at: null }), false, 'reopened_at 없으면 복귀 아님');
+  assert.equal(isAutoReopenedShip({ reopened_reason: 'OTHER', reopened_at: kst(14, 40) }), false, 'AUTO_MERGE 만');
+
+  // 핵심: [R(#900), D(14:30), M(14:25), B(14:10), A+C(14:00)] — 복귀 건만 맨 위, 나머지 첫 주문 피킹 순 고정
+  assert.deepEqual(ids(sortPackCards([AC, single(B), M, single(D), R])),
+    ['G:900', 'S:20261224-0004', 'G:600', 'S:20261224-0002', 'G:500']);
+
+  // 복귀 카드끼리: reopened_at DESC, 동률이면 shipment_id DESC
+  const R2 = group(901, [ord('20261224-0011', kst(12, 0))], [], { status: 'OPEN', reopened_at: kst(14, 50), reopened_reason: 'AUTO_MERGE' });
+  const R3 = group(902, [ord('20261224-0012', kst(12, 0))], [], { status: 'OPEN', reopened_at: kst(14, 45), reopened_reason: 'AUTO_MERGE' });
+  const R4 = group(903, [ord('20261224-0013', kst(12, 0))], [], { status: 'OPEN', reopened_at: kst(14, 40), reopened_reason: 'AUTO_MERGE' });
+  assert.deepEqual(ids(sortPackCards([R, R2, R3, R4])), ['G:901', 'G:902', 'G:903', 'G:900']);
+  assert.deepEqual(ids(sortPackCards([R4, R])), ['G:903', 'G:900']);  // reopened_at 동률 → shipment_id DESC
+
+  // 복귀 카드가 없으면 v2.10.3 과 완전히 동일: [D, M, B, A+C]
+  assert.deepEqual(ids(sortPackCards([AC, single(B), M, single(D)])),
+    ['S:20261224-0004', 'G:600', 'S:20261224-0002', 'G:500']);
+
+  // 재포장 완료(reopened_* NULL 로 클리어) → Tier 0 해제, 첫 주문 기준 자리로 복귀
+  const Rdone = group(900, [ord('20261224-0009', kst(13, 0)), ord('20261224-0010', kst(14, 40))], [], { status: 'PACKED', tracking_no: '45878208843', reopened_at: null, reopened_reason: null });
+  assert.equal(isAutoReopenedCard(Rdone), false);
+  assert.deepEqual(ids(sortPackCards([single(B), Rdone])), ['S:20261224-0002', 'G:900']);
+}
+
+// 9) app.js · index.html · config.js 연결(정적)
 const app = readFileSync(new URL('../assets/app.js', import.meta.url), 'utf8');
 const lib = readFileSync(new URL('../assets/lib/packsort.js', import.meta.url), 'utf8');
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const cfg = readFileSync(new URL('../assets/config.js', import.meta.url), 'utf8');
+const styles = readFileSync(new URL('../assets/styles.css', import.meta.url), 'utf8');
 const libCode = lib.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-assert.ok(app.includes("import { sortPackCards } from './lib/packsort.js';"), 'app.js imports sortPackCards');
+assert.ok(app.includes("import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';"), 'app.js imports sortPackCards + isAutoReopened*');
 assert.ok(app.includes(".order('picked_at', { ascending: false, nullsFirst: false })"), 'loadPack orders by picked_at desc nulls last (LIFO)');
 assert.ok(app.includes(".order('stage_updated_at', { ascending: false, nullsFirst: false })"), 'loadPack orders by stage_updated_at desc');
 assert.ok(app.includes(".order('order_id', { ascending: false }).limit(500)"), 'loadPack order_id desc · limit 500');
 assert.ok(app.includes('cards = sortPackCards(cards);'), 'renderPack uses sortPackCards');
 assert.ok(!app.includes('cards.sort((a, b) => b.ts - a.ts)'), 'old ordered_at DESC sort removed');
-assert.ok(app.includes('v2.10.3: 첫 주문 피킹 순 고정'), 'renderPack sort comment updated to v2.10.3');
+assert.ok(app.includes('v2.10.3: 첫 주문 피킹 순 고정'), 'renderPack sort comment (v2.10.3) intact');
+assert.ok(app.includes('v2.10.4: DB 013 이 자동 복귀시킨 묶음'), 'loadPack sort comment updated to v2.10.4');
 assert.ok(!app.includes('합쳐진 묶음만 맨 위'), 'old Tier 0 comment removed');
 assert.ok(app.includes("const PACK_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '검수·포장 완료']];"), 'PACK_FILTERS unchanged');
-assert.ok(html.includes('id="packSortNote"') && html.includes('첫 주문 피킹 순 고정 (추가로 합쳐져도 자리 고정)'), 'index.html sort note updated');
-assert.ok(cfg.includes("version: '2.10.3'"), 'config version 2.10.3');
-assert.ok(html.includes('assets/app.js?v=20261224f') && html.includes('assets/styles.css?v=20261224f'), 'cache busting 20261224f');
+assert.ok(html.includes('id="packSortNote"') && html.includes('정렬: 발송 대기 복귀 건 맨 위 / 나머지 첫 주문 피킹 순 고정'), 'index.html sort note updated (v2.10.4)');
+assert.ok(cfg.includes("version: '2.10.4'"), 'config version 2.10.4');
+assert.ok(html.includes('assets/app.js?v=20261224g') && html.includes('assets/styles.css?v=20261224g'), 'cache busting 20261224g');
+
+// v2.10.4 연결: loadPack 토스트 · renderPack 복귀 배지 · styles
+assert.ok(app.includes('fc_auto_pair_scan'), 'loadPack calls fc_auto_pair_scan');
+assert.ok(app.includes('const scanReopened = Math.max(0, Number(pairRes && pairRes.reopened) || 0);'), 'loadPack reads scanResult.reopened');
+assert.ok(app.includes("s.shipment_id + ':' + s.reopened_at"), 'reopened toast dedupe key = shipment_id:reopened_at');
+assert.ok(app.includes('state.pack.reopenedBaseline'), 'first load baseline (no toast for pre-existing reopened cards)');
+assert.ok(app.includes('건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 재검수 필요)'), 'reopened toast text');
+assert.ok(app.includes('data-auto-reopened-banner="1"'), 'reopened card banner attr');
+assert.ok(app.includes('🔄 발송 대기에서 복귀 · 추가 주문 합쳐짐 (송장 유지 · 재검수 필요)'), 'reopened card badge text');
+assert.ok(app.includes(' auto-reopened'), 'reopened card css class');
+assert.ok(app.includes("fetchIn('fc_shipments', '*', 'shipment_id', shipIds"), 'loadPack loads fc_shipments with * (reopened_at · reopened_reason included)');
+assert.ok(styles.includes('.ready-group.auto-reopened') && styles.includes('.auto-reopened-banner'), 'styles.css v2.10.4 highlight');
 assert.ok(!libCode.includes('.updated_at') && !libCode.includes('ship.updated_at'), 'packsort must not use shipments.updated_at');
 assert.ok(!libCode.includes('linked_at'), 'packsort must not use links.linked_at');
-assert.ok(!libCode.includes('packCardTier') && !libCode.includes('groupMergeTimeMs'), 'Tier 0 helpers fully removed');
+assert.ok(!libCode.includes('packCardTier') && !libCode.includes('groupMergeTimeMs'), 'old Tier 0 helpers stay removed');
 assert.ok(!libCode.includes('cards.sort'), 'no inline sort');
 assert.ok(typeof comparePackCards === 'function' && typeof sortPackCards === 'function', 'exports intact');
+assert.ok(typeof isAutoReopenedShip === 'function' && typeof isAutoReopenedCard === 'function', 'v2.10.4 exports intact');
 
-console.log('packsort-test PASSED (v2.10.3: 첫 주문 피킹 순 고정 — 합쳐져도 자리 불변)');
+console.log('packsort-test PASSED (v2.10.4: 발송 대기 자동 복귀 건만 맨 위 — 나머지 첫 주문 피킹 순 고정)');

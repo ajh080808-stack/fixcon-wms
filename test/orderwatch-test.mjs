@@ -260,9 +260,9 @@ assert.deepEqual(stockFilterToBulk({ cat1: '1', prefix: '(정)', search: '' }), 
 // =====================================================================
 // 정적 검증: app.js / index.html / styles.css / config.js
 // =====================================================================
-assert.ok(cfg.includes("version: '2.10.3'"), 'config version 2.10.3');
-assert.ok(html.includes('assets/app.js?v=20261224f'), 'app.js cache busting 20261224f');
-assert.ok(html.includes('assets/styles.css?v=20261224f'), 'styles.css cache busting 20261224f');
+assert.ok(cfg.includes("version: '2.10.4'"), 'config version 2.10.4');
+assert.ok(html.includes('assets/app.js?v=20261224g'), 'app.js cache busting 20261224f');
+assert.ok(html.includes('assets/styles.css?v=20261224g'), 'styles.css cache busting 20261224f');
 
 // orderwatch 연결
 assert.ok(app.includes("from './lib/orderwatch.js'"), 'orderwatch import');
@@ -328,4 +328,4 @@ assert.ok(app.includes("bindPrefixSelect('stockPrefix', state.stock"), 'stock pr
 assert.ok(app.includes('state.bulk.prefix = b.prefix || \'\';'), 'stock->bulk prefix carry');
 assert.ok(/stock: \{ page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '',/.test(app), 'state.stock.prefix');
 
-console.log('orderwatch-test PASSED (v2.10.3: orderwatch + 예비 스티커 279매 boundary + 재고 접두어)');
+console.log('orderwatch-test PASSED (v2.10.4: orderwatch + 예비 스티커 279매 boundary + 재고 접두어)');
