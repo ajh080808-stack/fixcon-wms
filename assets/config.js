@@ -5,6 +5,6 @@ window.FIXCON_CONFIG = {
   key: 'sb_publishable_lu6WjeDZw0Mgdz_X9lXQ3w_SGxOGyC8',
   /* 픽스콘 연동 서버(fixcon-sync): 발송처리·주문 새로고침·반품 동기화 API */
   syncUrl: 'https://fixcon.analo.kr',
-  version: '2.9.10',
+  version: '2.10.0',
   company: '픽스콘'
 };

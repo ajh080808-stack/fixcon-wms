@@ -2702,3 +2702,67 @@ div.fc-kpi:hover { border-color: var(--line); }
   .dispatch-summary b { font-size: 15px; }
   .dispatch-table td, .dispatch-table th { font-size: 11.5px; padding: 5px 6px; }
 }
+
+/* ---------- v2.10: [수정 요청] 게시판 — 접수 폼 · 사진 첨부(Ctrl+V) · 상태 추적 ---------- */
+.tab-badge { display: inline-block; margin-left: 5px; min-width: 16px; padding: 0 5px; border-radius: 9px; background: #1a4ed8; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center; vertical-align: 1px; }
+.tab-badge[hidden] { display: none; }
+.sheet-badge { display: inline-block; margin-left: 6px; min-width: 16px; padding: 0 5px; border-radius: 9px; background: #1a4ed8; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center; font-style: normal; vertical-align: 1px; }
+.sheet-badge[hidden] { display: none; }
+.req-layout { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.req-form .field > span { white-space: normal; }
+.req-textarea { height: auto; min-height: 112px; padding: 9px 10px; line-height: 1.55; resize: vertical; font-family: inherit; }
+.req-attach { margin-top: 12px; border: 1px dashed var(--line); border-radius: var(--radius); padding: 10px 12px; background: var(--panel-2); }
+.req-attach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.req-attach-label { font-size: 12.5px; font-weight: 700; color: var(--ink-2); }
+.req-file-btn { cursor: pointer; margin: 0; }
+.req-file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; opacity: 0; }
+.req-attach-hint { margin-top: 6px; line-height: 1.5; }
+.req-previews { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.req-previews[hidden] { display: none; }
+.req-preview { position: relative; width: 76px; height: 76px; border: 1px solid var(--line); border-radius: 5px; background: #fff; overflow: hidden; display: inline-block; }
+.req-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.req-preview-x { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; border: 0; background: rgba(14, 20, 25, .8); color: #fff; font-size: 13px; line-height: 20px; text-align: center; cursor: pointer; padding: 0; }
+.req-form-error { margin-top: 10px; }
+.req-form-hint { align-self: center; }
+.req-chips { margin-bottom: 10px; }
+.req-list { display: flex; flex-direction: column; gap: 10px; }
+.req-card { border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 6px; background: #fff; padding: 12px 14px 10px; }
+.req-card[data-req-status="PENDING"] { border-left-color: #2563eb; }
+.req-card[data-req-status="REVIEWING"] { border-left-color: #d97706; }
+.req-card[data-req-status="IN_PROGRESS"] { border-left-color: #7c3aed; }
+.req-card[data-req-status="DONE"] { border-left-color: #15803d; }
+.req-card[data-req-status="REJECTED"] { border-left-color: #64748b; }
+.req-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.req-no { margin-left: auto; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.badge.req-urgent { background: #dc2626; color: #fff; border-color: #dc2626; }
+.req-tabtag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.req-title { margin: 8px 0 4px; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; word-break: break-word; }
+.req-body { white-space: pre-wrap; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); word-break: break-word; }
+.req-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+.req-thumb { width: 84px; height: 84px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel-2); overflow: hidden; padding: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; }
+.req-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.req-thumb-pending { cursor: default; }
+.req-note { margin-top: 10px; border: 1px solid #c7d7f5; background: #f3f7ff; border-radius: 5px; padding: 8px 10px; }
+.req-note-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; font-weight: 800; color: #1d4ed8; }
+.req-version { font-family: var(--mono); font-weight: 700; background: #dbeafe; border-radius: 3px; padding: 1px 5px; color: #1e40af; }
+.req-note-text { margin-top: 4px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; color: var(--ink); word-break: break-word; }
+.req-meta { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 9px; padding-top: 7px; border-top: 1px dashed var(--line-soft); font-size: 12px; color: var(--muted); }
+.req-empty { padding: 26px 14px; text-align: center; font-size: 13px; }
+.req-img-modal { width: min(920px, 100%); }
+.req-img-large img { max-width: 100%; max-height: 72vh; display: block; margin: 0 auto; border-radius: 5px; }
+@media (max-width: 1080px) {
+  .req-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .req-file-btn { flex: 1 1 auto; justify-content: center; text-align: center; }
+  .req-preview, .req-thumb { width: 68px; height: 68px; }
+  .req-card { padding: 11px 12px 9px; }
+}
+/* v2.10: 수정 요청 폼 — 좁은 카드(430px)에서도 2열이 똑같이 나뉘고 패널 밖으로 넘치지 않게(1fr 의 min-content 넘침 방지) */
+.req-form .form-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.req-form .form-grid .span2 { grid-column: 1 / -1; }
+.req-form .field { min-width: 0; }
+.req-form .input, .req-form .select { width: 100%; box-sizing: border-box; }
+@media (max-width: 900px) {
+  .req-form .form-grid { grid-template-columns: minmax(0, 1fr); }
+}

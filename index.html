@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261224b" />
+<link rel="stylesheet" href="assets/styles.css?v=20261224c" />
 </head>
 <body class="auth-locked">
 
@@ -82,6 +82,7 @@
   <button class="tab" data-view="returns" data-perm="can_outbound" type="button">고유번호·반품</button>
   <button class="tab" data-view="logs" type="button">입출고 내역</button>
   <button class="tab" data-view="settings" type="button">설정</button>
+  <button class="tab" data-view="requests" type="button">수정 요청<span class="tab-badge" data-req-badge hidden></span></button>
 </nav>
 
 <main class="main">
@@ -539,6 +540,70 @@
     <div id="logPager" class="pager"></div>
   </section>
 
+  <!-- ======================= 9. 수정 요청 (v2.10.0) ======================= -->
+  <section class="view" id="view-requests" hidden aria-label="수정 요청">
+    <div class="req-layout">
+      <div class="panel panel-pad req-form-panel">
+        <div class="panel-head">
+          <div class="panel-head-title">
+            <h2 class="panel-title">수정 요청 남기기</h2>
+            <span class="dim small">사이트에서 고칠 점을 적어 남겨 주세요. 확인한 뒤 반영 여부를 안내드립니다.</span>
+          </div>
+        </div>
+        <form id="reqForm" class="req-form" novalidate>
+          <div class="form-grid">
+            <label class="field"><span>작성자 이름 (선택)</span>
+              <input id="reqAuthor" class="input" type="text" maxlength="40" autocomplete="off" placeholder="예: 실장님" />
+            </label>
+            <label class="field"><span>어느 화면에서 봤나요? (선택)</span>
+              <select id="reqTab" class="select"></select>
+            </label>
+            <label class="field"><span>구분</span>
+              <select id="reqCategory" class="select"></select>
+            </label>
+            <label class="field"><span>급한 정도</span>
+              <select id="reqPriority" class="select"></select>
+            </label>
+            <label class="field span2"><span>제목 (필수)</span>
+              <input id="reqTitle" class="input" type="text" maxlength="120" autocomplete="off" placeholder="한 줄로 적어 주세요 (예: 상품 포장에서 주소가 잘려 보여요)" />
+            </label>
+            <label class="field span2"><span>상세 요청 내용 (필수)</span>
+              <textarea id="reqBody" class="input req-textarea" rows="5" maxlength="4000" placeholder="어떤 화면에서, 무엇을 눌렀을 때, 어떻게 바뀌면 좋을지 적어 주세요."></textarea>
+            </label>
+          </div>
+          <div class="req-attach">
+            <div class="req-attach-head">
+              <span class="req-attach-label">사진 첨부 <span class="dim small">(최대 3장 · 한 장 10MB까지 · JPG/PNG/WEBP/GIF)</span></span>
+              <label class="btn small req-file-btn" for="reqFiles">사진 선택</label>
+              <input id="reqFiles" class="req-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple />
+            </div>
+            <div class="req-attach-hint dim small">캡처한 화면은 이 화면 어디에서나 <b>Ctrl+V</b>로 바로 붙여넣을 수 있어요.</div>
+            <div id="reqPreviews" class="req-previews"></div>
+          </div>
+          <div class="req-form-error error-box" id="reqFormError" hidden></div>
+          <div class="form-actions">
+            <button class="btn primary" id="btnReqSubmit" type="submit">요청 등록</button>
+            <span class="dim small req-form-hint" id="reqFormHint">등록하면 접수 대기 상태로 들어가요.</span>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel panel-pad req-list-panel">
+        <div class="panel-head">
+          <div class="panel-head-title">
+            <h2 class="panel-title">접수된 수정 요청</h2>
+            <span class="dim small" id="reqCount"></span>
+          </div>
+          <div class="toolbar-left">
+            <button class="btn small" id="btnReqRefresh" type="button">새로고침</button>
+          </div>
+        </div>
+        <div class="fc-chips req-chips" id="reqChips" role="tablist"></div>
+        <div id="reqList" class="req-list"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- ======================= 8. 설정 ======================= -->
   <section class="view" id="view-settings" hidden aria-label="설정">
     <div class="panel panel-pad">
@@ -601,6 +666,7 @@
     <button class="sheet-item" data-view-sheet="returns" data-perm="can_outbound" type="button">고유번호·반품<span>이력 조회 · 반품 대기 큐</span></button>
     <button class="sheet-item" data-view-sheet="inbound" type="button">입고·라벨<span>고유번호 발급 · 라벨 · 초기 전환</span></button>
     <button class="sheet-item" data-view-sheet="logs" type="button">입출고 내역<span>시리얼 타임라인 · CSV</span></button>
+    <button class="sheet-item" data-view-sheet="requests" type="button">수정 요청<em class="sheet-badge" data-req-badge hidden></em><span>사이트 수정 요청 접수 · 처리 상태</span></button>
     <button class="sheet-item" data-view-sheet="settings" type="button">설정<span>알림음 · 내 계정 · 계정/권한</span></button>
     <button class="sheet-item" id="sheetGuide" type="button">사용 가이드<span>탭별 조작법 · 예외 대처</span></button>
     <button class="sheet-item" id="sheetLogout" type="button">로그아웃</button>
@@ -617,6 +683,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261224b"></script>
+<script type="module" src="assets/app.js?v=20261224c"></script>
 </body>
 </html>

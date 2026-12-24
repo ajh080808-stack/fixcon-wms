@@ -29,6 +29,13 @@ import { buildPrintSheetHtml as buildPrintSheetHtmlLib } from './lib/printsheet.
 import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, isNetworkError } from './lib/dispatchprogress.js';
 import { sortPackCards } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
+import {
+  CR_IMAGE_BUCKET, CR_MAX_IMAGES, CR_CATEGORIES, CR_PRIORITIES, CR_TAB_OPTIONS, CR_FILTERS,
+  CR_DEFAULT_PRIORITY, CR_AUTHOR_KEY, CR_OPEN_STATUSES,
+  escapeHtml as crEsc, statusInfo, openCount, filterRequests, filterCounts,
+  validateChangeRequest, buildSubmitArgs, buildImagePath, acceptImageFiles, clipboardImageFiles,
+  formatKstDateTime, resolvedMeta, collectImagePaths
+} from './lib/changerequests.js';
 
 const CFG = window.FIXCON_CONFIG || {};
 const sb = createWmsClient(CFG.url, CFG.key);
@@ -251,6 +258,7 @@ const state = {
   bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
   preprint: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', unit: PP_UNIT_DEFAULT, selected: new Set(), qty: {}, issuing: false, queue: null, queueRows: {}, queuePage: 1 },
   logs: { page: 1, group: '', from: '', to: '', search: '', rows: [], total: 0 },
+  req: { rows: [], filter: 'all', loaded: false, loading: false, busy: false, images: [], signed: {}, openCount: 0 },
   retCard: null, accounts: [], health: null,
   knownOrders: new Set(), knownReady: false,
   cancelPending: [], knownCancels: new Set(), knownCancelsReady: false
@@ -644,6 +652,7 @@ async function enterApp(session) {
   try { await loadCore(); } catch (err) { toast(err.message || '데이터를 불러오지 못했습니다', 'err', 4000); }
   const firstView = can('can_outbound') ? 'pick' : (can('can_inbound') ? 'inbound' : 'stock');
   await switchView(firstView);
+  await refreshReqBadge();
   await primeOrderWatch();
   const sesKey = 'fixcon.guide.session.' + session.user.id;
   if (!hasSeenGuide(session.user.id) && !sessionStorage.getItem(sesKey)) {
@@ -680,7 +689,8 @@ const VIEW_LOADERS = {
   inbound: () => loadInboundView(),
   returns: () => loadReturns(),
   logs: () => loadLogs(),
-  settings: () => loadSettings()
+  settings: () => loadSettings(),
+  requests: () => loadRequests()
 };
 
 function closeMobileMenu() {
@@ -5380,6 +5390,288 @@ function bindStaticEvents() {
   $('#btnUserNew').addEventListener('click', openUserNewModal);
 
   loadDevice();
+
+  // ---- 9. 수정 요청 게시판 (v2.10.0) ----
+  initReqForm();
+  $('#reqForm').addEventListener('submit', (e) => { e.preventDefault(); submitChangeRequest(); });
+  $('#reqFiles').addEventListener('change', (e) => { addReqImages(e.target.files); e.target.value = ''; });
+  $('#reqPreviews').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-req-img-remove]'); if (!b) return;
+    const i = Number(b.dataset.reqImgRemove);
+    const im = state.req.images[i];
+    if (!im) return;
+    try { URL.revokeObjectURL(im.url); } catch (err) {}
+    state.req.images.splice(i, 1); renderReqPreviews(); showReqError('');
+  });
+  $('#reqChips').addEventListener('click', (e) => {
+    const c = e.target.closest('[data-req-filter]'); if (!c) return;
+    state.req.filter = c.dataset.reqFilter; renderRequests();
+  });
+  $('#btnReqRefresh').addEventListener('click', async () => {
+    try { await loadRequests(); toast('수정 요청 새로고침', 'ok', 1200); }
+    catch (err) { toast(err.message || '불러오지 못했어요', 'err', 3200); }
+  });
+  $('#reqList').addEventListener('click', (e) => {
+    const t = e.target.closest('[data-req-image]'); if (t) openReqImage(t.dataset.reqImage);
+  });
+  $('#reqAuthor').addEventListener('change', (e) => saveReqAuthor(e.target.value));
+}
+
+/* =====================================================================
+   v2.10.0: 수정 요청 게시판 — fc_change_requests · 비공개 Storage fixcon-request-images
+   ===================================================================== */
+const CR_IMG_URL_TTL = 3600;
+
+function randToken(n) {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let s = '';
+  try {
+    const arr = new Uint32Array(n); crypto.getRandomValues(arr);
+    for (let i = 0; i < n; i++) s += chars[arr[i] % chars.length];
+  } catch (e) {
+    for (let i = 0; i < n; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return s;
+}
+
+function loadReqAuthor() {
+  try { return localStorage.getItem(CR_AUTHOR_KEY) || ''; } catch (e) { return ''; }
+}
+function saveReqAuthor(name) {
+  try { localStorage.setItem(CR_AUTHOR_KEY, String(name == null ? '' : name).trim().slice(0, 40)); } catch (e) {}
+}
+
+function applyReqBadge(n) {
+  const count = Math.max(0, Number(n) || 0);
+  $$('[data-req-badge]').forEach((el) => {
+    if (count > 0) { el.hidden = false; el.textContent = String(count); }
+    else { el.hidden = true; el.textContent = ''; }
+  });
+  state.req.openCount = count;
+}
+
+/* 상단 [수정 요청] 탭 배지: 미완료(접수됨·확인 중·진행 중) 건수 */
+async function refreshReqBadge() {
+  try {
+    const { data, error } = await sb.from('fc_change_requests').select('id,status').in('status', CR_OPEN_STATUSES).limit(500);
+    if (error) return;
+    applyReqBadge(openCount(data || []));
+  } catch (e) {}
+}
+
+/* 첨부 사진은 비공개 버킷 → createSignedUrl(1시간) 로만 볼 수 있다 */
+async function ensureReqSignedUrls(rows) {
+  const paths = collectImagePaths(rows).filter((p) => !(p in state.req.signed));
+  if (!paths.length) return;
+  await Promise.all(paths.map(async (p) => {
+    try {
+      const { data, error } = await sb.storage.from(CR_IMAGE_BUCKET).createSignedUrl(p, CR_IMG_URL_TTL);
+      state.req.signed[p] = (!error && data && data.signedUrl) ? data.signedUrl : '';
+    } catch (e) { state.req.signed[p] = ''; }
+  }));
+}
+
+async function loadRequests() {
+  state.req.loading = true;
+  state.req.signed = {};
+  renderRequests();
+  try {
+    const rows = await fetchAll('fc_change_requests', '*', { order: 'created_at', asc: false, maxRows: 500 });
+    state.req.rows = rows;
+    state.req.loaded = true;
+    applyReqBadge(openCount(rows));
+    renderRequests();
+    await ensureReqSignedUrls(rows);
+    renderRequests();
+  } finally { state.req.loading = false; }
+}
+
+function initReqForm() {
+  const tabSel = $('#reqTab');
+  if (tabSel && !tabSel.options.length) {
+    tabSel.innerHTML = CR_TAB_OPTIONS.map((t) => '<option value="' + crEsc(t) + '">' + crEsc(t || '선택 없음') + '</option>').join('');
+  }
+  const catSel = $('#reqCategory');
+  if (catSel && !catSel.options.length) {
+    catSel.innerHTML = CR_CATEGORIES.map((c) => '<option value="' + crEsc(c) + '">' + crEsc(c) + '</option>').join('');
+  }
+  const prSel = $('#reqPriority');
+  if (prSel && !prSel.options.length) {
+    prSel.innerHTML = CR_PRIORITIES.map((p) => '<option value="' + crEsc(p) + '">' + crEsc(p) + '</option>').join('');
+  }
+  if (prSel) prSel.value = CR_DEFAULT_PRIORITY;
+  const author = $('#reqAuthor');
+  if (author && !author.value) author.value = loadReqAuthor();
+  renderReqPreviews();
+}
+
+function showReqError(msg) {
+  const el = $('#reqFormError'); if (!el) return;
+  el.textContent = msg || ''; el.hidden = !msg;
+}
+
+function renderReqPreviews() {
+  const wrap = $('#reqPreviews'); if (!wrap) return;
+  const imgs = state.req.images;
+  if (!imgs.length) { wrap.innerHTML = ''; wrap.hidden = true; return; }
+  wrap.hidden = false;
+  wrap.innerHTML = imgs.map((im, i) =>
+    '<span class="req-preview" data-req-preview="' + i + '">' +
+      '<img src="' + crEsc(im.url) + '" alt="첨부 미리보기" />' +
+      '<button class="req-preview-x" type="button" data-req-img-remove="' + i + '" aria-label="사진 빼기" title="사진 빼기">&times;</button>' +
+    '</span>').join('');
+}
+
+function clearReqImages() {
+  state.req.images.forEach((im) => { try { URL.revokeObjectURL(im.url); } catch (e) {} });
+  state.req.images = [];
+  renderReqPreviews();
+  const fi = $('#reqFiles'); if (fi) fi.value = '';
+}
+
+function addReqImages(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const { accepted, rejected } = acceptImageFiles(files, state.req.images.length, CR_MAX_IMAGES);
+  accepted.forEach((f) => {
+    state.req.images.push({ file: f, name: f.name || 'capture.png', url: URL.createObjectURL(f) });
+  });
+  renderReqPreviews();
+  if (rejected.length) { showReqError(rejected[0].message); toast(rejected[0].message, 'err', 3200); }
+  else showReqError('');
+}
+
+/* 화면 어디서나 Ctrl+V — 이미지가 있으면 사진으로, 글 붙여넣기는 그대로 둔다 */
+document.addEventListener('paste', (e) => {
+  if (state.view !== 'requests' || !state.session) return;
+  const cd = e.clipboardData; if (!cd) return;
+  const files = clipboardImageFiles(cd);
+  if (!files.length) return;
+  let text = '';
+  try { text = cd.getData('text/plain') || ''; } catch (err) { text = ''; }
+  const t = e.target && e.target.closest ? e.target : null;
+  const editable = !!(t && t.closest('input:not([type=file]):not([type=checkbox]):not([type=radio]), textarea, [contenteditable="true"]'));
+  if (text && editable) return;
+  e.preventDefault();
+  addReqImages(files);
+});
+
+async function submitChangeRequest() {
+  if (state.req.busy) return;
+  showReqError('');
+  const payload = validateChangeRequest({
+    title: $('#reqTitle').value,
+    body: $('#reqBody').value,
+    category: $('#reqCategory').value,
+    priority: $('#reqPriority').value,
+    tab_name: $('#reqTab').value,
+    author_name: $('#reqAuthor').value,
+    image_paths: state.req.images.map((im) => im.name)
+  });
+  if (!payload.ok) {
+    showReqError(payload.message);
+    toast(payload.message, 'err', 3200);
+    const f = payload.field === 'body' ? $('#reqBody') : payload.field === 'title' ? $('#reqTitle') : null;
+    if (f) f.focus();
+    return;
+  }
+  const btn = $('#btnReqSubmit');
+  state.req.busy = true;
+  if (btn) { btn.disabled = true; btn.textContent = '등록 중…'; }
+  const uploaded = [];
+  try {
+    const uid = state.user.id;
+    const pending = state.req.images.slice();
+    for (let i = 0; i < pending.length; i++) {
+      const im = pending[i];
+      const path = buildImagePath(uid, im.name, Date.now(), randToken(12));
+      const { error } = await sb.storage.from(CR_IMAGE_BUCKET).upload(path, im.file, { contentType: im.file.type || 'image/png', cacheControl: '3600', upsert: false });
+      if (error) throw new Error('사진 업로드에 실패했어요. ' + (error.message || ''));
+      uploaded.push(path);
+    }
+    const res = await rpc('fc_submit_change_request', buildSubmitArgs({ ...payload.value, image_paths: uploaded }));
+    if (!res || res.ok !== true) throw new Error((res && res.message) || '요청을 접수하지 못했어요');
+    saveReqAuthor(payload.value.author_name);
+    $('#reqTitle').value = ''; $('#reqBody').value = ''; $('#reqTab').value = '';
+    clearReqImages();
+    toast('요청이 접수됐어요. 확인 후 반영 여부를 안내드립니다.', 'ok', 3600);
+    await loadRequests();
+    const listEl = $('#reqList');
+    if (listEl && listEl.scrollIntoView) { try { listEl.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+  } catch (err) {
+    if (uploaded.length) { try { await sb.storage.from(CR_IMAGE_BUCKET).remove(uploaded); } catch (e2) {} }
+    showReqError(err.message || '요청을 접수하지 못했어요');
+    toast(err.message || '요청을 접수하지 못했어요', 'err', 4000);
+  } finally {
+    state.req.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '요청 등록'; }
+  }
+}
+
+function renderReqChips() {
+  const el = $('#reqChips'); if (!el) return;
+  const c = filterCounts(state.req.rows);
+  el.innerHTML = CR_FILTERS.map(([k, label]) =>
+    '<button class="fc-chip' + (state.req.filter === k ? ' on' : '') + '" type="button" role="tab" aria-selected="' + (state.req.filter === k ? 'true' : 'false') + '" data-req-filter="' + k + '">' +
+    crEsc(label) + '<span class="n">' + (c[k] || 0) + '</span></button>').join('');
+}
+
+function reqThumbHtml(path) {
+  const url = state.req.signed[path];
+  if (!url) return '<span class="req-thumb req-thumb-pending" title="사진을 불러오지 못했어요">' + (path in state.req.signed ? '사진 없음' : '불러오는 중') + '</span>';
+  return '<button class="req-thumb" type="button" data-req-image="' + crEsc(path) + '" title="눌러서 크게 보기">' +
+    '<img src="' + crEsc(url) + '" alt="첨부 사진" loading="lazy" /></button>';
+}
+
+function reqCardHtml(r) {
+  const st = statusInfo(r.status);
+  const meta = resolvedMeta(r);
+  const imgs = (Array.isArray(r.image_paths) ? r.image_paths : []).map(reqThumbHtml).join('');
+  const urgent = r.priority === '급함' ? '<span class="badge req-urgent">급함</span>' : '';
+  const cat = r.category ? '<span class="badge neutral">' + crEsc(r.category) + '</span>' : '';
+  const tab = r.tab_name ? '<span class="badge gray req-tabtag">화면 · ' + crEsc(r.tab_name) + '</span>' : '';
+  const author = String(r.author_name || '').trim() || '이름 없음';
+  return '<article class="req-card" data-req-card="' + crEsc(r.id) + '" data-req-status="' + crEsc(r.status) + '">' +
+    '<div class="req-card-head">' +
+      '<span class="badge ' + crEsc(st.cls) + '" data-req-status-badge="' + crEsc(r.status) + '">' + crEsc(st.label) + '</span>' + urgent + cat + tab +
+      '<span class="req-no">#' + crEsc(r.id) + '</span>' +
+    '</div>' +
+    '<h3 class="req-title">' + crEsc(r.title) + '</h3>' +
+    '<div class="req-body">' + crEsc(r.body) + '</div>' +
+    (imgs ? '<div class="req-thumbs">' + imgs + '</div>' : '') +
+    (meta.show ? '<div class="req-note">' +
+      '<div class="req-note-head">처리 메모' + (meta.hasVersion ? '<span class="req-version">반영 버전 ' + crEsc(meta.version) + '</span>' : '') + '</div>' +
+      (meta.hasNote ? '<div class="req-note-text">' + crEsc(meta.note) + '</div>' : '') +
+      '</div>' : '') +
+    '<div class="req-meta"><span>' + crEsc(author) + '</span><span>' + crEsc(formatKstDateTime(r.created_at)) + ' 등록</span>' +
+      (r.status === 'DONE' && r.resolved_at ? '<span>' + crEsc(formatKstDateTime(r.resolved_at)) + ' 완료</span>' : '') +
+    '</div>' +
+  '</article>';
+}
+
+function renderRequests() {
+  renderReqChips();
+  const c = filterCounts(state.req.rows);
+  const cnt = $('#reqCount');
+  if (cnt) cnt.textContent = '전체 ' + c.all + '건 · 접수 대기 ' + c.pending + ' · 진행 중 ' + c.active + ' · 완료 ' + c.done + ' · 보류 ' + c.rejected;
+  const wrap = $('#reqList'); if (!wrap) return;
+  const list = filterRequests(state.req.rows, state.req.filter);
+  if (!list.length) {
+    const msg = state.req.loading ? '불러오는 중…'
+      : (state.req.rows.length ? '이 상태의 수정 요청이 없습니다.' : '아직 접수된 수정 요청이 없습니다. [수정 요청 남기기]에서 첫 요청을 남겨 주세요.');
+    wrap.innerHTML = '<div class="req-empty dim">' + msg + '</div>';
+    return;
+  }
+  wrap.innerHTML = list.map(reqCardHtml).join('');
+}
+
+function openReqImage(path) {
+  const url = state.req.signed[path];
+  if (!url) { toast('사진을 불러오지 못했어요', 'err'); return; }
+  showModal({
+    title: '첨부 사진', sub: '수정 요청에 붙인 사진입니다', cls: 'req-img-modal',
+    bodyHtml: '<div class="req-img-large"><img src="' + crEsc(url) + '" alt="첨부 사진 크게 보기" /></div>'
+  });
 }
 
 function openBulkLabelModal(sku) {

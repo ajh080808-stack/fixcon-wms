@@ -18,4 +18,5 @@ import './verify-panel-test.mjs';
 import './dispatch-async-test.mjs';
 import './packsort-test.mjs';
 import './packrecipient-test.mjs';
+import './changerequests-test.mjs';
 console.log('ALL NODE TESTS PASSED');
