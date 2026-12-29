@@ -70,27 +70,32 @@ assert.deepEqual(categoryNames(idx, '30', ''), ['iPhone', '배터리', '', '']);
 assert.deepEqual(categoryNames(idx, null, 'iPhone > 액정 > 아이폰 11'), ['iPhone', '액정', '아이폰 11', '']);
 assert.deepEqual(categoryNames(idx, '999', 'iPad > IPad'), ['iPad', 'IPad', '', '']);
 
-// ---- 재고 엑셀 AOA ----
+// ---- 재고 엑셀 AOA (v2.11.5: 맨 앞 '카페24 재고' 열 추가 → 17열) ----
 const stockRows = [
   { sku: 'FCV-000002', product_name: '13Pro-Max 실버', option_name: '실버', category_no: '70', category_path: '', migration_status: 'LABELING',
-    available_qty: 3, reserved_qty: 1, boxed_qty: 0, unlabeled_qty: 5, in_stock_qty: 2, physical_qty: 7, discarded_qty: 1, updated_at: '2026-12-20T15:05:00+00:00' },
+    cafe24_qty: 12, available_qty: 3, reserved_qty: 1, boxed_qty: 0, unlabeled_qty: 5, in_stock_qty: 2, physical_qty: 7, discarded_qty: 1, updated_at: '2026-12-20T15:05:00+00:00' },
   { sku: 'FCV-000001', product_name: '11액정-도시바', option_name: '', category_no: '62', category_path: '', migration_status: 'CONVERTED',
-    available_qty: 10, reserved_qty: 0, boxed_qty: 0, unlabeled_qty: 0, in_stock_qty: 10, physical_qty: 10, discarded_qty: 0, updated_at: '2026-12-21T09:00:00+00:00' }
+    cafe24_qty: null, available_qty: 10, reserved_qty: 0, boxed_qty: 0, unlabeled_qty: 0, in_stock_qty: 10, physical_qty: 10, discarded_qty: 0, updated_at: '2026-12-21T09:00:00+00:00' },
+  { sku: 'FCV-000003', product_name: '12 액정-품절', option_name: '', category_no: '62', category_path: '', migration_status: 'UNLABELED',
+    cafe24_qty: 0, available_qty: 0, reserved_qty: 0, boxed_qty: 0, unlabeled_qty: 0, in_stock_qty: 0, physical_qty: 0, discarded_qty: 0, updated_at: '2026-12-21T09:00:00+00:00' }
 ];
-assert.equal(STOCK_EXCEL_COLUMNS.length, 16);
-assert.deepEqual(STOCK_EXCEL_COLUMNS, ['대분류', '중분류', '소분류', '세분류', 'SKU', '카페24 상품명', '옵션', '전환상태',
+assert.equal(STOCK_EXCEL_COLUMNS.length, 17);
+assert.deepEqual(STOCK_EXCEL_COLUMNS, ['카페24 재고', '대분류', '중분류', '소분류', '세분류', 'SKU', '카페24 상품명', '옵션', '전환상태',
   '가용수량', '예약수량', '박스작업중', '미부착', '창고시리얼', '총실물', '폐기', '마지막 카페24동기화']);
 const aoa = buildStockExcelAoa(stockRows, idx, { formatTime: (iso) => 'T:' + iso.slice(0, 10) });
-assert.equal(aoa.length, 3);
+assert.equal(aoa.length, 4);
 assert.deepEqual(aoa[0], STOCK_EXCEL_COLUMNS);
 // SKU 오름차순 정렬
-assert.equal(aoa[1][4], 'FCV-000001');
-assert.deepEqual(aoa[1].slice(0, 8), ['iPhone', '액정', '아이폰 11', '', 'FCV-000001', '11액정-도시바', '', STOCK_MIGRATION_KO.CONVERTED]);
-assert.deepEqual(aoa[1].slice(8, 15), [10, 0, 0, 0, 10, 10, 0]);
-assert.equal(aoa[1][15], 'T:2026-12-21');
-assert.deepEqual(aoa[2].slice(0, 8), ['iPhone', '액정', '아이폰 11', 'OLED', 'FCV-000002', '13Pro-Max 실버', '실버', '부착중']);
-assert.deepEqual(aoa[2].slice(8, 15), [3, 1, 0, 5, 2, 7, 1]);
-assert.equal(aoa[2][15], 'T:2026-12-20');
+assert.equal(aoa[1][5], 'FCV-000001');
+assert.equal(aoa[1][0], '');              // cafe24_qty null(미연동) → 빈칸
+assert.equal(aoa[2][0], 12);              // 카페24 재고가 맨 앞
+assert.equal(aoa[3][0], 0);               // 카페24 재고 0(품절)은 빈칸이 아니라 0
+assert.deepEqual(aoa[1].slice(1, 9), ['iPhone', '액정', '아이폰 11', '', 'FCV-000001', '11액정-도시바', '', STOCK_MIGRATION_KO.CONVERTED]);
+assert.deepEqual(aoa[1].slice(9, 16), [10, 0, 0, 0, 10, 10, 0]);
+assert.equal(aoa[1][16], 'T:2026-12-21');
+assert.deepEqual(aoa[2].slice(1, 9), ['iPhone', '액정', '아이폰 11', 'OLED', 'FCV-000002', '13Pro-Max 실버', '실버', '부착중']);
+assert.deepEqual(aoa[2].slice(9, 16), [3, 1, 0, 5, 2, 7, 1]);
+assert.equal(aoa[2][16], 'T:2026-12-20');
 
 // SheetJS 대신 최소 가짜 XLSX 로 워크북 모양 확인
 const fakeXLSX = {
@@ -104,9 +109,9 @@ const fakeXLSX = {
 const wb = buildStockExcelWorkbook(fakeXLSX, stockRows, idx, { formatTime: (iso) => 'T:' + iso.slice(0, 10) });
 assert.equal(wb.sheets.length, 1);
 assert.equal(wb.sheets[0].name, '재고');
-assert.equal(wb.sheets[0].ws.aoa.length, 3);
+assert.equal(wb.sheets[0].ws.aoa.length, 4);
 assert.ok(wb.sheets[0].ws['!autofilter']);
-assert.ok(Array.isArray(wb.sheets[0].ws['!cols']) && wb.sheets[0].ws['!cols'].length === 16);
+assert.ok(Array.isArray(wb.sheets[0].ws['!cols']) && wb.sheets[0].ws['!cols'].length === 17);
 assert.equal(stockExcelFileName('2026-12-21'), '픽스콘_재고_2026-12-21.xlsx');
 
 console.log('categories-test OK');

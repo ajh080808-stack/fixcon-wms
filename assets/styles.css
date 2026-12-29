@@ -1005,6 +1005,38 @@ body.label-open { overflow: hidden; }
   .lv-count { display: none; }
 }
 
+/* v2.11.5: 재고 화면 단순화 — 기본은 품목·재고(카페24)·바코드 전환 3칸 + 요약 4개 크게.
+   [바코드 상세 보기] 토글 ON 이면 클래스 없는 종전 표·숫자 그대로. @media print 밖(화면 전용)이라 인쇄 0줄 영향. */
+.stat-strip.is-simple { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.stat-strip.is-simple .stat b { font-size: 32px; }
+.stat-strip.is-simple .stat-synced b { font-size: 22px; letter-spacing: -0.01em; }
+.stat-strip.is-simple .stat-cafe24 b { color: var(--blue-ink); }
+.stat-strip.is-simple .stat.warn b { color: var(--warn); }
+.stock-simple .stk-qty-col { width: 30%; }
+.stock-simple .stk-conv-col { width: 140px; }
+.stock-simple th.stk-qty-col { font-size: 13px; }
+.stock-simple .stk-qty { font-family: var(--mono); font-size: 30px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; color: var(--ink); }
+.stock-simple .stk-qty.is-zero { color: var(--err); }
+.stock-simple .stk-qty.is-null { font-family: inherit; font-size: 15px; font-weight: 700; color: var(--muted); }
+.stock-simple td { vertical-align: middle; }
+.sd-cafe24 { border: 1px solid var(--line); border-radius: var(--radius); background: #f7f9fb; padding: 12px 14px; margin-bottom: 12px; }
+.sd-cafe24-label { font-size: 12px; font-weight: 700; color: var(--muted); }
+.sd-cafe24-qty { margin: 2px 0 4px; }
+.sd-cafe24-qty .stk-qty { font-family: var(--mono); font-size: 40px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.05; color: var(--ink); }
+.sd-cafe24-qty .stk-qty.is-zero { color: var(--err); }
+.sd-cafe24-qty .stk-qty.is-null { font-family: inherit; font-size: 22px; color: var(--muted); }
+.sd-cafe24-qty .stk-qty small { font-size: 14px; font-weight: 700; }
+.sd-inner { border-top: 1px solid var(--line-soft); margin-top: 10px; padding-top: 10px; }
+.sd-inner > summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--ink-2); padding: 4px 0; }
+@media (max-width: 640px) {
+  .stat-strip.is-simple { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-strip.is-simple .stat b { font-size: 26px; }
+  .stat-strip.is-simple .stat-synced b { font-size: 18px; }
+  .stock-simple .stk-qty { font-size: 24px; }
+  .stock-simple .stk-qty-col { width: 22%; }
+  .stock-simple .stk-conv-col { width: 74px; }
+}
+
 @media print {
   html, body { background: #fff !important; height: auto !important; overflow: visible !important; }
   body.label-open > *:not(#labelView) { display: none !important; }

@@ -289,6 +289,7 @@ const state = {
   ready: { orders: [], items: [], links: [], shipments: new Map(), cancels: [], filter: 'all', search: '', selected: new Set(), handoff: {}, cycle: null },
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [], cycle: null },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false },
+  stockDetail: false,   // v2.11.5: [바코드 상세 보기] 토글(localStorage fc_wms_stock_detail_v1, 기본 꺼짐)
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '' },
   labels: { unprinted: [], qty: {}, batches: [], page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
@@ -3171,6 +3172,24 @@ async function printOrderSheet(orderId) {
 /* =====================================================================
    4. 재고
    ===================================================================== */
+/* v2.11.5: 재고 화면 단순화 — 기본은 【품목 · 재고(카페24) · 바코드 전환】 3칸 + 요약 4개(품목·총 재고·품절·마지막 동기화)만 크게.
+   [바코드 상세 보기] 토글(localStorage fc_wms_stock_detail_v1, 기본 false)을 켜면 종전 바코드 내부 숫자 10칸을 그대로 보여 준다.
+   cafe24_qty · cafe24_qty_synced_at 은 v_fc_item_stock 끝에 붙은 읽기 전용 스냅샷(DB 018 · fixcon-sync 0.8.5 catalog-sync 가 카페24 GET 로만 갱신). */
+const STOCK_DETAIL_KEY = 'fc_wms_stock_detail_v1';
+function loadStockDetailPref() { try { return localStorage.getItem(STOCK_DETAIL_KEY) === '1'; } catch (e) { return false; } }
+function saveStockDetailPref(on) { try { localStorage.setItem(STOCK_DETAIL_KEY, on ? '1' : '0'); } catch (e) {} }
+function initStockDetailToggle() {
+  state.stockDetail = loadStockDetailPref();
+  const el = $('#stockDetailToggle');
+  if (el) el.checked = !!state.stockDetail;
+}
+function stockCafe24QtyHtml(s) {
+  const q = s.cafe24_qty;
+  if (q == null) return '<span class="stk-qty is-null" title="카페24에서 이 품목을 찾지 못했어요 (미연동)">미연동</span>';
+  const n = Number(q) || 0;
+  if (n === 0) return '<span class="stk-qty is-zero" title="카페24 재고 0 — 품절">0</span>';
+  return '<span class="stk-qty">' + fmtNum(n) + '</span>';
+}
 async function loadStock() {
   if (!state.stockView.length) await refreshCoreStock();
   ensureStockAuditPanel();
@@ -3193,7 +3212,11 @@ function stockBaseFiltered() {
     if (!itemMatchesCategory(s, catSel, state.catIndex)) return false;
     if (f.part && s.part_group !== f.part) return false;
     if (f.migration && s.migration_status !== f.migration) return false;
-    if (f.onlyStock && !((s.physical_qty || 0) > 0 || (s.available_qty || 0) > 0)) return false;
+    // v2.11.5: 기본(단순) 화면은 눈에 보이는 카페24 재고 기준, 상세 화면은 종전 바코드 실물 기준
+    if (f.onlyStock) {
+      const has = state.stockDetail ? ((s.physical_qty || 0) > 0 || (s.available_qty || 0) > 0) : (s.cafe24_qty != null && Number(s.cafe24_qty) > 0);
+      if (!has) return false;
+    }
     // 공용 스마트 검색: 공백 토큰 순서 무관 + 띄어쓰기 무관(SKU·품목명·상품명·옵션·모델·분류경로)
     if (q && !matchesStockItem(s, q)) return false;
     return true;
@@ -3214,8 +3237,9 @@ function downloadStockExcel() {
     toast('재고 엑셀을 저장했습니다 · ' + rows.length + '개 품목 · ' + name, 'ok', 3600);
   } catch (err) { toast('재고 엑셀을 만들지 못했습니다: ' + ((err && err.message) || ''), 'err', 4200); }
 }
-/* v2.11.4: [신상품 가져오기] — fixcon-sync POST /wms/catalog/sync 로 카페24 신상품·신규 옵션을 기다리지 않고 지금 바로 가져온다.
-   서버는 카페24 GET 읽기 전용 + fc_items insert-only(기존 행 수정 없음). 10분마다 자동 확인은 그대로 돕니다. */
+/* v2.11.4: [신상품 가져오기] → v2.11.5 [신상품·재고 가져오기] — fixcon-sync POST /wms/catalog/sync 로
+   카페24 신상품·신규 옵션과 실제 재고 수량(fc_items.cafe24_qty 스냅샷)을 지금 바로 가져온다.
+   서버는 카페24 GET 읽기 전용 + fc_items insert-only(기존 행은 cafe24_qty·cafe24_qty_synced_at 스냅샷만 갱신). 10분마다 자동 확인은 그대로 돕니다. */
 async function syncCatalogNow() {
   const btn = $('#btnCatalogSync');
   if (btn && btn.disabled) return;
@@ -3232,33 +3256,54 @@ async function syncCatalogNow() {
       return;
     }
     const added = Math.max(0, Number(res && res.added) || 0);
+    const changed = Math.max(0, Number(res && res.qty_changed) || 0);
     const checked = Math.max(0, Number((res && (res.existing != null ? res.existing : res.variants)) || 0));
     if (added > 0) {
-      toast('신상품 ' + added + '개 추가했어요!', 'ok', 4200);
+      toast('신상품 ' + added + '개 추가, 재고 ' + changed + '개 갱신했어요!', 'ok', 4200);
       try { await loadCore(); } catch (e) { await refreshCoreStock(); }
       await loadStock();
+    } else if (changed > 0) {
+      toast('재고 수량 ' + changed + '개 최신화했어요! (신상품 없음)', 'ok', 4200);
+      await refreshCoreStock();
+      await loadStock();
     } else {
-      toast('새로 추가된 상품이 없어요 (전체 ' + checked + '개 확인)', 'ok', 3400);
+      toast('모두 최신이에요! (전체 ' + checked + '개 확인)', 'ok', 3400);
     }
   } catch (err) {
     toast((err && err.message) || '신상품을 가져오지 못했습니다', 'err', 4200);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = label || '신상품 가져오기'; }
+    if (btn) { btn.disabled = false; btn.textContent = label || '신상품·재고 가져오기'; }
   }
 }
 function renderStock() {
   renderPrefixSelect('stockPrefix', state.stock, stockBaseFiltered());
   const rows = stockFiltered();
+  const detail = !!state.stockDetail;
   const sum = rows.reduce((a, s) => {
     a.physical += s.physical_qty || 0; a.available += s.available_qty || 0; a.reserved += s.reserved_qty || 0;
     a.boxed += s.boxed_qty || 0; a.unlabeled += s.unlabeled_qty || 0; a.discarded += s.discarded_qty || 0; a.inStock += s.in_stock_qty || 0;
+    if (s.cafe24_qty != null) { const q = Number(s.cafe24_qty) || 0; a.cafe24 += q; a.cafe24Known += 1; if (q === 0) a.soldout += 1; }
+    if (s.cafe24_qty_synced_at && (!a.syncedAt || s.cafe24_qty_synced_at > a.syncedAt)) a.syncedAt = s.cafe24_qty_synced_at;
     return a;
-  }, { physical: 0, available: 0, reserved: 0, boxed: 0, unlabeled: 0, discarded: 0, inStock: 0 });
+  }, { physical: 0, available: 0, reserved: 0, boxed: 0, unlabeled: 0, discarded: 0, inStock: 0, cafe24: 0, cafe24Known: 0, soldout: 0, syncedAt: '' });
   const stats = $('#stockStats');
   if (stats) {
     const cell = (label, val) => '<div class="stat"><b>' + fmtNum(val) + '</b><span>' + label + '</span></div>';
-    stats.innerHTML = cell('품목', rows.length) + cell('총 실물', sum.physical) + cell('가용', sum.available) + cell('예약', sum.reserved) +
-      cell('박스 작업중', sum.boxed) + cell('창고재고', sum.inStock) + cell('미부착', sum.unlabeled) + cell('폐기', sum.discarded);
+    if (detail) {
+      // 바코드 상세 보기 ON — 종전 8개 숫자 그대로
+      stats.classList.remove('is-simple');
+      stats.innerHTML = cell('품목', rows.length) + cell('총 실물', sum.physical) + cell('가용', sum.available) + cell('예약', sum.reserved) +
+        cell('박스 작업중', sum.boxed) + cell('창고재고', sum.inStock) + cell('미부착', sum.unlabeled) + cell('폐기', sum.discarded);
+    } else {
+      // 기본(단순) — 품목 · 총 재고(카페24 기준) · 품절 · 마지막 동기화 4개만 크게
+      stats.classList.add('is-simple');
+      const synced = sum.syncedAt ? kstDateTime(sum.syncedAt) : '—';
+      stats.innerHTML =
+        '<div class="stat"><b>' + fmtNum(rows.length) + '</b><span>품목</span></div>' +
+        '<div class="stat stat-cafe24"><b>' + fmtNum(sum.cafe24) + '</b><span>총 재고 (카페24 기준)</span></div>' +
+        '<div class="stat' + (sum.soldout ? ' warn' : '') + '"><b>' + fmtNum(sum.soldout) + '</b><span>품절</span></div>' +
+        '<div class="stat stat-synced" title="' + esc(sum.syncedAt ? kstDateTimeFull(sum.syncedAt) : '아직 카페24 재고를 가져온 적이 없어요') + '"><b>' + esc(synced) + '</b><span>마지막 동기화</span></div>';
+    }
   }
   const pageSize = 80;
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
@@ -3266,18 +3311,32 @@ function renderStock() {
   const pageRows = rows.slice((state.stock.page - 1) * pageSize, state.stock.page * pageSize);
   const tbl = $('#stockTable');
   if (!tbl) return;
-  tbl.innerHTML = '<thead><tr><th>품목</th><th>가용</th><th>예약</th><th>박스</th><th>총 실물</th><th>창고</th><th>미부착</th><th>폐기</th><th>전환</th><th>카페24 push</th></tr></thead><tbody>' +
-    (pageRows.length ? pageRows.map((s) => {
-      const mcls = s.migration_status === 'CONVERTED' ? 'ok' : s.migration_status === 'LABELING' ? 'blue' : s.migration_status === 'AUDITED' ? 'warn' : 'gray';
-      return '<tr data-stock-sku="' + esc(s.sku) + '" style="cursor:pointer">' +
-        '<td><div style="display:flex;gap:8px;align-items:center">' + thumbHtml(s.sku) +
+  const migCls = (s) => s.migration_status === 'CONVERTED' ? 'ok' : s.migration_status === 'LABELING' ? 'blue' : s.migration_status === 'AUDITED' ? 'warn' : 'gray';
+  const itemCell = (s) => '<td><div style="display:flex;gap:8px;align-items:center">' + thumbHtml(s.sku) +
           '<div style="min-width:0"><div class="item-name">' + esc(s.display_name || s.product_name || '') + '</div>' +
-          '<div class="dim small mono">' + esc(s.sku) + (s.option_name ? ' · ' + esc(s.option_name) : '') + ' · ' + esc(s.model || '') + (s.part_group ? ' / ' + esc(s.part_group) : '') + '</div></div></div></td>' +
-        '<td class="mono"><b>' + fmtNum(s.available_qty) + '</b></td><td class="mono">' + fmtNum(s.reserved_qty) + '</td><td class="mono">' + fmtNum(s.boxed_qty) + '</td>' +
-        '<td class="mono">' + fmtNum(s.physical_qty) + '</td><td class="mono">' + fmtNum(s.in_stock_qty) + '</td><td class="mono">' + fmtNum(s.unlabeled_qty) + '</td><td class="mono">' + fmtNum(s.discarded_qty) + '</td>' +
-        '<td><span class="badge ' + mcls + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span>' + (s.push_locked ? ' <span class="badge warn">잠김</span>' : '') + '</td>' +
-        '<td class="mono small">' + (s.last_pushed_qty == null ? '-' : fmtNum(s.last_pushed_qty)) + '</td></tr>';
-    }).join('') : '<tr><td colspan="10" class="dim">조건에 맞는 품목이 없습니다.</td></tr>') + '</tbody>';
+          '<div class="dim small mono">' + esc(s.sku) + (s.option_name ? ' · ' + esc(s.option_name) : '') + ' · ' + esc(s.model || '') + (s.part_group ? ' / ' + esc(s.part_group) : '') + '</div></div></div></td>';
+  if (!detail) {
+    // 기본(단순) — 【품목 | 재고 (카페24) | 바코드 전환】 3칸만. 재고 숫자는 크고 굵게, 0 이면 품절 빨강, null 이면 미연동.
+    tbl.classList.add('stock-simple');
+    tbl.innerHTML = '<thead><tr><th>품목</th><th class="stk-qty-col">재고 (카페24)</th><th class="stk-conv-col">바코드 전환</th></tr></thead><tbody>' +
+      (pageRows.length ? pageRows.map((s) =>
+        '<tr data-stock-sku="' + esc(s.sku) + '" style="cursor:pointer">' + itemCell(s) +
+        '<td class="mono stk-qty-col">' + stockCafe24QtyHtml(s) + '</td>' +
+        '<td class="stk-conv-col"><span class="badge ' + migCls(s) + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span></td></tr>'
+      ).join('') : '<tr><td colspan="3" class="dim">조건에 맞는 품목이 없습니다.</td></tr>') + '</tbody>';
+  } else {
+    // 바코드 상세 보기 ON — 종전 10칸 그대로(가용 · 예약 · 박스 · 총 실물 · 창고 · 미부착 · 폐기 · 전환 · 카페24 push)
+    tbl.classList.remove('stock-simple');
+    tbl.innerHTML = '<thead><tr><th>품목</th><th>가용</th><th>예약</th><th>박스</th><th>총 실물</th><th>창고</th><th>미부착</th><th>폐기</th><th>전환</th><th>카페24 push</th></tr></thead><tbody>' +
+      (pageRows.length ? pageRows.map((s) => {
+        const mcls = migCls(s);
+        return '<tr data-stock-sku="' + esc(s.sku) + '" style="cursor:pointer">' + itemCell(s) +
+          '<td class="mono"><b>' + fmtNum(s.available_qty) + '</b></td><td class="mono">' + fmtNum(s.reserved_qty) + '</td><td class="mono">' + fmtNum(s.boxed_qty) + '</td>' +
+          '<td class="mono">' + fmtNum(s.physical_qty) + '</td><td class="mono">' + fmtNum(s.in_stock_qty) + '</td><td class="mono">' + fmtNum(s.unlabeled_qty) + '</td><td class="mono">' + fmtNum(s.discarded_qty) + '</td>' +
+          '<td><span class="badge ' + mcls + '">' + esc(MIG_KO[s.migration_status] || s.migration_status) + '</span>' + (s.push_locked ? ' <span class="badge warn">잠김</span>' : '') + '</td>' +
+          '<td class="mono small">' + (s.last_pushed_qty == null ? '-' : fmtNum(s.last_pushed_qty)) + '</td></tr>';
+      }).join('') : '<tr><td colspan="10" class="dim">조건에 맞는 품목이 없습니다.</td></tr>') + '</tbody>';
+  }
   const countEl = $('#stockCount');
   if (countEl) {
     const searching = !!(state.stock.search || '').trim();
@@ -3298,28 +3357,42 @@ async function openStockDetail(sku) {
   const list = serials || [];
   const counts = {};
   list.forEach((x) => { counts[x.status] = (counts[x.status] || 0) + 1; });
+  // v2.11.5: 맨 위에 카페24 재고를 크게. 바코드 내부 숫자(가용·박스·총 실물·폐기·카페24 push)와 시리얼 목록은 접힌 <details> 안에 그대로 유지.
+  const c24 = s.cafe24_qty;
+  const c24Html = c24 == null
+    ? '<span class="stk-qty is-null" title="카페24에서 이 품목을 찾지 못했어요 (미연동)">미연동</span>'
+    : '<span class="stk-qty' + (Number(c24) === 0 ? ' is-zero' : '') + '">' + fmtNum(c24) + (Number(c24) === 0 ? ' <small>품절</small>' : '') + '</span>';
   const body =
+    '<div class="sd-cafe24">' +
+      '<div class="sd-cafe24-label">카페24 재고</div>' +
+      '<div class="sd-cafe24-qty">' + c24Html + '</div>' +
+      '<div class="sd-cafe24-when dim small">마지막 확인 ' + (s.cafe24_qty_synced_at ? esc(kstDateTimeFull(s.cafe24_qty_synced_at)) : '아직 없음') + ' · 10분마다 자동 확인</div>' +
+    '</div>' +
     '<div style="display:flex;gap:12px;align-items:flex-start">' + thumbHtml(sku, 'lg') +
       '<div class="kv" style="flex:1">' +
       '<div><span>품목</span><b>' + esc(s.display_name || s.product_name) + '</b></div>' +
       '<div><span>SKU</span><b class="mono">' + esc(s.sku) + '</b></div>' +
       '<div><span>옵션</span><b>' + esc(s.option_name || '-') + '</b></div>' +
       '<div><span>분류</span><b>' + esc(s.category_path || '-') + '</b></div>' +
-      '<div><span>가용 = 미부착 + 창고 − 예약</span><b class="mono">' + fmtNum(s.available_qty) + ' = ' + fmtNum(s.unlabeled_qty) + ' + ' + fmtNum(s.in_stock_qty) + ' − ' + fmtNum(s.reserved_qty) + '</b></div>' +
-      '<div><span>박스 작업중 / 총 실물 / 폐기</span><b class="mono">' + fmtNum(s.boxed_qty) + ' / ' + fmtNum(s.physical_qty) + ' / ' + fmtNum(s.discarded_qty) + '</b></div>' +
-      '<div><span>카페24 push</span><b>' + (s.last_pushed_qty == null ? '-' : fmtNum(s.last_pushed_qty)) + (s.push_locked ? ' (잠김 · 초기 미전환)' : '') + ' · version ' + esc(s.version) + '</b></div>' +
       '</div></div>' +
     '<div style="display:flex;gap:6px;margin:10px 0;flex-wrap:wrap">' +
       (can('can_adjust_stock') ? '<button class="btn primary" type="button" id="sdAdjust">실사 조정</button>' : '') +
       (can('can_adjust_stock') ? '<button class="btn" type="button" id="sdAudit">초기 실사 입력</button>' : '') +
     '</div>' +
-    '<div class="dim small" style="margin-bottom:6px">시리얼 최근 300개' + (list.length >= 300 ? ' (300개 상한)' : '') + ' · 상태별: ' +
-      Object.keys(SERIAL_STATUS_KO).map((k) => k + ' ' + (counts[k] || 0)).join(' · ') + '</div>' +
-    '<div class="table-wrap" style="max-height:280px;overflow:auto"><table class="table"><thead><tr><th>고유번호</th><th>상태</th><th>원산지</th><th>라벨 인쇄/부착</th><th>입고일</th><th>최근 송장</th></tr></thead><tbody>' +
-    (list.length ? list.map((x) => '<tr><td class="mono">' + esc(x.serial_no) + '</td><td><span class="badge ' + (SERIAL_STATUS_CLS[x.status] || 'gray') + '">' + esc(SERIAL_STATUS_KO[x.status] || x.status) + '</span></td>' +
-      '<td class="small">' + esc(x.origin) + '</td><td class="small">' + (x.label_printed_at ? '인쇄' : '미인쇄') + ' / ' + (x.label_attached_at ? '부착' : '미부착') + '</td>' +
-      '<td class="small mono">' + esc(kstDate(x.received_at)) + '</td><td class="mono small">' + esc(x.last_tracking_no || '-') + '</td></tr>').join('') : '<tr><td colspan="6" class="dim">시리얼이 아직 없습니다(미부착 버킷 상태).</td></tr>') +
-    '</tbody></table></div>';
+    '<details class="sd-inner"><summary>바코드 내부 상세 보기</summary>' +
+      '<div class="kv" style="margin-top:8px">' +
+      '<div><span>가용 = 미부착 + 창고 − 예약</span><b class="mono">' + fmtNum(s.available_qty) + ' = ' + fmtNum(s.unlabeled_qty) + ' + ' + fmtNum(s.in_stock_qty) + ' − ' + fmtNum(s.reserved_qty) + '</b></div>' +
+      '<div><span>박스 작업중 / 총 실물 / 폐기</span><b class="mono">' + fmtNum(s.boxed_qty) + ' / ' + fmtNum(s.physical_qty) + ' / ' + fmtNum(s.discarded_qty) + '</b></div>' +
+      '<div><span>카페24 push</span><b>' + (s.last_pushed_qty == null ? '-' : fmtNum(s.last_pushed_qty)) + (s.push_locked ? ' (잠김 · 초기 미전환)' : '') + ' · version ' + esc(s.version) + '</b></div>' +
+      '</div>' +
+      '<div class="dim small" style="margin:10px 0 6px">시리얼 최근 300개' + (list.length >= 300 ? ' (300개 상한)' : '') + ' · 상태별: ' +
+        Object.keys(SERIAL_STATUS_KO).map((k) => k + ' ' + (counts[k] || 0)).join(' · ') + '</div>' +
+      '<div class="table-wrap" style="max-height:280px;overflow:auto"><table class="table"><thead><tr><th>고유번호</th><th>상태</th><th>원산지</th><th>라벨 인쇄/부착</th><th>입고일</th><th>최근 송장</th></tr></thead><tbody>' +
+      (list.length ? list.map((x) => '<tr><td class="mono">' + esc(x.serial_no) + '</td><td><span class="badge ' + (SERIAL_STATUS_CLS[x.status] || 'gray') + '">' + esc(SERIAL_STATUS_KO[x.status] || x.status) + '</span></td>' +
+        '<td class="small">' + esc(x.origin) + '</td><td class="small">' + (x.label_printed_at ? '인쇄' : '미인쇄') + ' / ' + (x.label_attached_at ? '부착' : '미부착') + '</td>' +
+        '<td class="small mono">' + esc(kstDate(x.received_at)) + '</td><td class="mono small">' + esc(x.last_tracking_no || '-') + '</td></tr>').join('') : '<tr><td colspan="6" class="dim">시리얼이 아직 없습니다(미부착 버킷 상태).</td></tr>') +
+      '</tbody></table></div>' +
+    '</details>';
   const ctl = showModal({ title: '재고 상세 · ' + s.sku, wide: true, bodyHtml: body });
   const adjustBtn = $('#sdAdjust', ctl.body); if (adjustBtn) adjustBtn.addEventListener('click', () => { ctl.close(); openStockAdjustModal(sku); });
   const auditBtn = $('#sdAudit', ctl.body); if (auditBtn) auditBtn.addEventListener('click', () => { ctl.close(); openAuditSubmitModal(sku); });
@@ -6012,6 +6085,8 @@ function bindStaticEvents() {
   $('#stockPart').addEventListener('change', (e) => { state.stock.part = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockMigration').addEventListener('change', (e) => { state.stock.migration = e.target.value; state.stock.page = 1; renderStock(); });
   $('#stockOnlyStock').addEventListener('change', (e) => { state.stock.onlyStock = e.target.checked; state.stock.page = 1; renderStock(); });
+  // v2.11.5: [바코드 상세 보기] 토글 — 켜면 종전 10칸·8개 숫자, 꺼지면 단순 3칸·4개 숫자. 선택은 이 브라우저에 저장.
+  $('#stockDetailToggle').addEventListener('change', (e) => { state.stockDetail = !!e.target.checked; saveStockDetailPref(state.stockDetail); state.stock.page = 1; renderStock(); });
   bindSmartSearch('#stockSearch', '#stockSearchClear', (v) => { state.stock.search = v; state.stock.page = 1; renderStock(); });
   $('#btnStockExcel').addEventListener('click', downloadStockExcel);
   $('#btnCatalogSync').addEventListener('click', syncCatalogNow);
@@ -6462,6 +6537,7 @@ function openBulkLabelModal(sku) {
    ===================================================================== */
 async function init() {
   bindStaticEvents();
+  initStockDetailToggle(); // v2.11.5: 재고 [바코드 상세 보기] 저장값(localStorage fc_wms_stock_detail_v1, 기본 꺼짐)
   initTheme(); // v2.11.0: 저장된 화면 테마·마스코트·코발트 ERP 사이드바 (첫 페인트 전 적용은 head 인라인 스크립트)
   initGlobalScanner();
   try {

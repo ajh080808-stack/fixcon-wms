@@ -250,8 +250,8 @@ assert.ok(html.includes('id="btnSoundTestOk"') && html.includes('id="btnSoundTes
 assert.ok(html.includes('선택한 소리 바로 테스트:'), '테스트 라벨');
 assert.ok(html.includes('설정은 이 PC 브라우저에 자동 저장돼요. 작업대마다 편한 소리로 고르실 수 있어요!'), '안내 문구');
 assert.ok(html.includes('id="btnPackSoundLink"') && html.includes('🔔 소리 바꾸기'), '[상품 포장] 소리 바꾸기 링크');
-assert.ok(html.includes('assets/app.js?v=20261229d') && html.includes('assets/styles.css?v=20261229d'), '캐시 버스팅 20261229c');
-assert.ok(cfg.includes("version: '2.11.4'"), 'config version 2.11.3');
+assert.ok(html.includes('assets/app.js?v=20261229e') && html.includes('assets/styles.css?v=20261229e'), '캐시 버스팅 20261229c');
+assert.ok(cfg.includes("version: '2.11.5'"), 'config version 2.11.3');
 assert.ok(guide.includes('🔔 스캔 알림 소리 설정'), 'guide.js 한 줄 반영');
 assert.ok(css.includes('.sound-grid') && css.includes('.sound-chip') && css.includes('.sound-card-flash') && css.includes('.pack-sound-row'), 'CSS 반영');
 assert.ok(!/https?:\/\//.test(soundpack), 'soundpack.js 외부 링크 없음');
@@ -442,7 +442,7 @@ assert.ok(html.includes('id="soundCountVoice"') && html.includes('id="btnCountVo
 assert.ok(html.includes('미리 듣기: 세 건'), '미리 듣기 버튼 라벨');
 assert.ok(html.includes('미리 듣기: 추가 한 건'), '미리 듣기 추가 한 건 버튼 라벨');
 assert.ok(html.includes('송장 스캔 건수 음성 안내'), '건수 음성 라벨');
-assert.ok(app.includes('신상품 가져오기') && html.includes('id="btnCatalogSync"') && app.includes("/wms/catalog/sync"), '신상품 가져오기 버튼·API');
+assert.ok(app.includes('신상품·재고 가져오기') && html.includes('id="btnCatalogSync"') && app.includes("/wms/catalog/sync"), '신상품·재고 가져오기 버튼·API (v2.11.5 라벨)');
 assert.ok(fs.existsSync(path.join(root, 'docs', 'V2_11_3_20261229.md')), 'docs/V2_11_3_20261229.md 존재');
 assert.ok(fs.existsSync(path.join(root, 'docs', 'V2_11_4_20261229.md')), 'docs/V2_11_4_20261229.md 존재');
 
