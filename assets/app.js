@@ -33,7 +33,7 @@ import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, is
 import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
 import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
-import { PACK_WAIT_BADGE_TITLE, PACK_WAIT_PULSE_MS, normalizePackWaitCount, packWaitTransition } from './lib/packwait.js';
+import { PACK_WAIT_BADGE_TITLE, PACK_WAIT_PULSE_MS, normalizePackWaitCount, packWaitTransition, countPackWaitingWithoutTracking } from './lib/packwait.js';
 import { createSoundEngine, listSounds, soundLabel } from './lib/soundpack.js';
 import {
   THEME_KEY, MASCOT_KEY, MASCOT_IMG_KEY, THEMES, THEME_IDS, DEFAULT_THEME_ID,
@@ -898,7 +898,9 @@ function applyPickNewBadge(count) {
   });
 }
 /* v2.11.1: 상품 포장 탭(데스크톱 #tabs · 모바일 #tabbar)에 대기 건수 배지.
-   집계: fc_orders stage='PICKED' · paid='T' · canceled=false (loadPack 목록과 같은 기준, head count exact).
+   v2.11.2(#22): 집계 = fc_orders stage='PICKED' · paid='T' · canceled=false 중 송장번호 미입력 주문 건수
+   (송장번호가 입력된 활성 묶음 소속 주문은 제외 · VOIDED/빈 송장 묶음·미연결 단건은 포함).
+   loadPack 목록(PACK_LIMIT 500)과 무관하게 fetchAll 페이징 · fetchIn 청크 조회로 센다.
    기존 취소 빨간 배지(.tab-badge.cancel) 옆 같은 줄의 일반 흐름에 나란히 놓여 겹치지 않는다.
    실시간은 기존 fc-orders-v2 구독 → scanNewOrders · 20초 폴링 · loadPick/loadPack/탭 전환에서 갱신한다(새 채널 없음).
    오알람 방지: 첫 기준값(packWaitPrev === null)에는 펄스/토스트 없음. 이후 늘어난 경우에만 펄스(+다른 탭이면 toast). */
@@ -945,10 +947,24 @@ function pulsePackWaitBadge() {
   }
 }
 async function fetchPackWaitCount() {
-  const { count, error } = await sb.from('fc_orders').select('order_id', { count: 'exact', head: true })
-    .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false);
-  if (error) throw new Error(error.message || '조회 실패');
-  return normalizePackWaitCount(count);
+  // v2.11.2(#22): 송장번호 미입력 건만 — PICKED·입금·미취소 주문 전체(order_id)를 페이징으로 읽는다(500건 상한 없음)
+  const orders = await fetchAll('fc_orders', 'order_id', {
+    order: 'order_id',
+    filter: (q) => q.eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)
+  });
+  if (!orders.length) return 0;
+  const ids = orders.map((o) => o.order_id);
+  const links = await fetchIn('fc_shipment_orders', 'shipment_id,order_id,removed_at', 'order_id', ids, {
+    filter: (q) => q.is('removed_at', null), limit: 1000
+  });
+  const shipIds = Array.from(new Set(links.map((l) => l.shipment_id).filter((v) => v != null)));
+  let ships = [];
+  if (shipIds.length) {
+    ships = await fetchIn('fc_shipments', 'shipment_id,tracking_no,status', 'shipment_id', shipIds, {
+      filter: (q) => q.neq('status', 'VOIDED'), limit: 1000
+    });
+  }
+  return normalizePackWaitCount(countPackWaitingWithoutTracking(orders, links, ships));
 }
 async function refreshPackWaitBadge() {
   if (!state.session) return null;

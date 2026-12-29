@@ -1,8 +1,10 @@
-// v2.11.1 상품 포장 탭 대기 건수 배지 + 새 주문 도착 표시(packwait) — 순수 모듈 검증 + 정적 배선 검사
+// v2.11.2 상품 포장 탭 대기 건수 배지 + 새 주문 도착 표시(packwait) — 순수 모듈 검증 + 정적 배선 검사
+// v2.11.2(#22): 송장번호 미입력 주문 건만 집계(countPackWaitingWithoutTracking)
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import {
-  PACK_WAIT_BADGE_TITLE, PACK_WAIT_PULSE_MS, normalizePackWaitCount, packWaitTransition
+  PACK_WAIT_BADGE_TITLE, PACK_WAIT_PULSE_MS, normalizePackWaitCount, packWaitTransition,
+  countPackWaitingWithoutTracking
 } from '../assets/lib/packwait.js';
 import { syncSidebar } from '../assets/lib/themes.js';
 
@@ -15,7 +17,7 @@ const cfg = read('../assets/config.js');
 const themesJs = read('../assets/lib/themes.js');
 
 /* ---------- 1. 순수 헬퍼: 정규화 · 오알람 방지 · 증가 감지 ---------- */
-assert.equal(PACK_WAIT_BADGE_TITLE, '상품 포장 대기 주문(피킹 완료, 송장 입력 대기)');
+assert.equal(PACK_WAIT_BADGE_TITLE, '상품 포장 대기 주문(피킹 완료, 송장번호 미입력)');
 assert.equal(PACK_WAIT_PULSE_MS, 2400);
 assert.equal(normalizePackWaitCount(0), 0);
 assert.equal(normalizePackWaitCount(3), 3);
@@ -38,19 +40,79 @@ assert.equal(packWaitTransition(3, 3, 'pick').toast, false);
 assert.equal(packWaitTransition(5, 2, 'pick').pulse, false);
 assert.equal(packWaitTransition(5, 2, 'pick').count, 2);
 
-// 증가: 다른 탭이면 펄스 + 토스트 ("상품 포장 대기 +N건 (총 M건)")
+// 증가: 다른 탭이면 펄스 + 토스트 ("송장 미입력 대기 +N건 (총 M건)")
 t = packWaitTransition(3, 5, 'pick');
 assert.equal(t.increased, true); assert.equal(t.delta, 2); assert.equal(t.pulse, true);
 assert.equal(t.toast, true);
-assert.equal(t.toastText, '상품 포장 대기 +2건 (총 5건)');
+assert.equal(t.toastText, '송장 미입력 대기 +2건 (총 5건)');
 t = packWaitTransition(0, 1, 'ready');
-assert.equal(t.toast, true); assert.equal(t.toastText, '상품 포장 대기 +1건 (총 1건)');
+assert.equal(t.toast, true); assert.equal(t.toastText, '송장 미입력 대기 +1건 (총 1건)');
 for (const v of ['pick', 'ready', 'done', 'stock', 'inbound', 'returns', 'logs', 'settings', 'requests']) {
   assert.equal(packWaitTransition(1, 2, v).toast, true, v + ' 탭에서는 토스트');
 }
 // pack 탭을 보고 있으면 펄스만, 토스트 금지
 t = packWaitTransition(5, 6, 'pack');
 assert.equal(t.pulse, true); assert.equal(t.toast, false); assert.equal(t.toastText, '');
+
+/* ---------- 1b. countPackWaitingWithoutTracking (v2.11.2 · #22) ---------- */
+const O = (id) => ({ order_id: id });
+const L = (shipment_id, order_id, extra) => Object.assign({ shipment_id, order_id, removed_at: null }, extra || {});
+const S = (shipment_id, tracking_no, status, extra) => Object.assign({ shipment_id, tracking_no, status: status || 'OPEN' }, extra || {});
+
+// 0건
+assert.equal(countPackWaitingWithoutTracking([], [], []), 0);
+assert.equal(countPackWaitingWithoutTracking(null, null, null), 0);
+// 0건 — PICKED 주문 있지만 전부 송장 입력 완료 묶음 소속
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '458412345678', 'OPEN')]), 0);
+
+// 미연결 단건 = 포함
+assert.equal(countPackWaitingWithoutTracking([O('A')], [], []), 1);
+// 링크는 있으나 shipments 에 없는 묶음 = 포함
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], []), 1);
+
+// tracking_no null / 빈 문자열 / 공백 = 포함
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, null)]), 1);
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '')]), 1);
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '   ')]), 1);
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, undefined)]), 1);
+
+// VOIDED 묶음(송장번호가 남아 있어도) = 포함
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '458412345678', 'VOIDED')]), 1);
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '458412345678', 'voided')]), 1);
+// 같은 묶음에 VOIDED 행과 활성(OPEN) 행이 함께 내려오면 활성 행의 송장으로 제외
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '458412345678', 'VOIDED'), S(1, '458412345678', 'OPEN')]), 0);
+
+// removed_at 이 있는 링크 = 무시(포함)
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A', { removed_at: '2026-12-29T07:00:00+00:00' })], [S(1, '458412345678', 'OPEN')]), 1);
+
+// 송장 있는 활성 묶음 소속 = 제외 (PACKED · READY_NO_TRACKING 도 송장 있으면 제외)
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '458412345678', 'PACKED')]), 0);
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, '458412345678', 'READY_NO_TRACKING')]), 0);
+// 송장 앞뒤 공백이 있어도 입력된 것으로 본다
+assert.equal(countPackWaitingWithoutTracking([O('A')], [L(1, 'A')], [S(1, ' 458412345678 ', 'OPEN')]), 0);
+
+// 타입 혼재(숫자 shipment_id · 문자열/숫자 order_id) 도 문자열로 정규화해 비교
+assert.equal(countPackWaitingWithoutTracking([O('1001')], [L('7', 1001)], [S('7', 458412345678, 'OPEN')]), 0);
+
+// 혼합: PICKED 5건 — 송장 있음 묶음 2건(묶음 #1) + 미입력 3건(미연결 단건 1 + 빈 송장 묶음 #2 소속 2) → 3
+const mixedOrders = [O('O1'), O('O2'), O('O3'), O('O4'), O('O5')];
+const mixedLinks = [L(1, 'O1'), L(1, 'O2'), L(2, 'O3'), L(2, 'O4')];
+const mixedShips = [S(1, '458400000001', 'OPEN'), S(2, '', 'OPEN')];
+assert.equal(countPackWaitingWithoutTracking(mixedOrders, mixedLinks, mixedShips), 3);
+// 같은 5건에서 묶음 #2 에 송장을 넣으면 1건(미연결 단건만)
+assert.equal(countPackWaitingWithoutTracking(mixedOrders, mixedLinks, [S(1, '458400000001', 'OPEN'), S(2, '458400000002', 'OPEN')]), 1);
+// 묶음 #1 송장을 삭제하면 O1·O2(빈 송장 묶음 #1) + O5(미연결 단건) = 3건
+assert.equal(countPackWaitingWithoutTracking(mixedOrders, mixedLinks, [S(1, null, 'OPEN'), S(2, '458400000002', 'OPEN')]), 3);
+// 취소로 링크가 removed_at 처리된 주문 + VOIDED 묶음 잔존 → 포함
+const mixedLinks2 = [L(1, 'O1'), L(1, 'O2', { removed_at: '2026-12-29T07:10:00+00:00' }), L(2, 'O3'), L(2, 'O4'), L(3, 'O5')];
+const mixedShips2 = [S(1, '458400000001', 'OPEN'), S(2, '', 'OPEN'), S(3, '458400000009', 'VOIDED')];
+// O1 제외 · O2(removed_at) 포함 · O3/O4(빈 송장) 포함 · O5(VOIDED) 포함 → 4
+assert.equal(countPackWaitingWithoutTracking(mixedOrders, mixedLinks2, mixedShips2), 4);
+
+// 입력 배열은 변형하지 않는다
+const snap = JSON.stringify({ mixedOrders, mixedLinks, mixedShips });
+countPackWaitingWithoutTracking(mixedOrders, mixedLinks, mixedShips);
+assert.equal(JSON.stringify({ mixedOrders, mixedLinks, mixedShips }), snap);
 
 /* ---------- 2. syncSidebar — 코발트 ERP 좌측 사이드바에 앰버(is-wait) 배지 ---------- */
 const mkCls = (list) => ({
@@ -101,18 +163,30 @@ assert.equal(fake.sideBadge.textContent, '');
 
 /* ---------- 3. app.js 정적 배선 ---------- */
 assert.ok(app.includes("from './lib/packwait.js'"), 'app.js 에서 packwait.js import');
+assert.ok(app.includes('countPackWaitingWithoutTracking'), 'app.js 에서 countPackWaitingWithoutTracking 사용');
 assert.ok(app.includes('normalizePackWaitCount') && app.includes('packWaitTransition') && app.includes('PACK_WAIT_BADGE_TITLE') && app.includes('PACK_WAIT_PULSE_MS'));
 assert.ok(app.includes('function applyPackWaitBadge(count)'), 'applyPackWaitBadge');
 assert.ok(app.includes('function pulsePackWaitBadge()'), 'pulsePackWaitBadge');
 assert.ok(app.includes('function fetchPackWaitCount()'), 'fetchPackWaitCount');
 assert.ok(app.includes('async function refreshPackWaitBadge()'), 'refreshPackWaitBadge');
-assert.ok(app.includes("'#tabs .tab[data-view=\"pack\"]'") && app.includes("'#tabbar .tabbtn[data-view=\"pack\"]'"), '데스크톱·모바일 탭 대상');
+assert.ok(app.includes('#tabs .tab[data-view="pack"]') && app.includes('#tabbar .tabbtn[data-view="pack"]'), '데스크톱·모바일 탭 대상');
 assert.ok(app.includes("b.setAttribute('data-pack-wait-badge', '1')"), 'data-pack-wait-badge 속성');
 assert.ok(app.includes("b.className = 'tab-badge pack-wait-badge'"), 'tab-badge pack-wait-badge 클래스');
 assert.ok(app.includes("b.title = PACK_WAIT_BADGE_TITLE"), '툴팁');
 assert.ok(app.includes("b.hidden = n === 0"), '0건이면 hidden');
-// 집계 기준: loadPack 과 같은 fc_orders PICKED · paid T · canceled false · head count exact
-assert.ok(app.includes("select('order_id', { count: 'exact', head: true })\n    .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)"), 'head count exact 집계 기준');
+
+// v2.11.2(#22) 집계: PICKED · paid T · canceled false 주문 전체(order_id) → 송장 미입력만
+const fw = app.slice(app.indexOf('async function fetchPackWaitCount()'), app.indexOf('async function refreshPackWaitBadge()'));
+assert.ok(fw.includes("fetchAll('fc_orders', 'order_id'"), 'fc_orders 주문 id 페이징 조회(500건 상한 없음)');
+assert.ok(fw.includes("q.eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false)"), '집계 기준 PICKED·paid T·canceled false');
+assert.ok(fw.includes('if (!orders.length) return 0;'), '0건이면 바로 0');
+assert.ok(fw.includes("fetchIn('fc_shipment_orders', 'shipment_id,order_id,removed_at', 'order_id', ids") && fw.includes("q.is('removed_at', null)"), '활성 링크 조회');
+assert.ok(fw.includes("fetchIn('fc_shipments', 'shipment_id,tracking_no,status', 'shipment_id', shipIds") && fw.includes("q.neq('status', 'VOIDED')"), 'VOIDED 제외 묶음 조회');
+assert.ok(fw.includes('countPackWaitingWithoutTracking(orders, links, ships)'), '순수 함수로 송장 미입력 건 계산');
+assert.ok(!fw.includes("{ count: 'exact', head: true }"), 'v2.11.1 전체 head count 제거');
+// 조회 오류 시 조용히 이전 상태 유지
+assert.ok(app.includes('try { count = await fetchPackWaitCount(); } catch (e) { return null; }'), '오류 시 이전 상태 유지');
+
 assert.ok(app.includes('if (t.pulse) pulsePackWaitBadge();'), '증가 시에만 펄스');
 assert.ok(app.includes('if (t.toast && t.toastText) toast(t.toastText'), '증가 + 다른 탭일 때만 toast');
 assert.ok(app.includes('if (packWaitFetchInFlight) { packWaitFetchQueued = true; return null; }'), '중복 조회 방지');
@@ -127,6 +201,12 @@ assert.ok(app.includes('// v2.11.1: 상품 포장 탭 대기 건수 배지 갱�
 assert.ok(app.includes('// v2.11.1: 탭 전환 시 상품 포장 대기 건수 즉시 반영'), 'switchView 통합');
 assert.ok((app.match(/refreshPackWaitBadge\(\)/g) || []).length >= 5, 'refreshPackWaitBadge 호출 지점');
 assert.ok(app.includes("'}, 20000);'") || app.includes('}, 20000);'), '20초 폴링 유지');
+// 송장 입력·삭제 후에는 reloadActiveTab → loadPack → refreshPackWaitBadge 경로
+const otm = app.slice(app.indexOf('function openTrackingModal('), app.indexOf('async function openOrderTracking('));
+assert.ok(otm.includes('await reloadActiveTab();'), '송장 입력/수정 후 active 탭 재로드');
+assert.ok(app.includes('async function reloadActiveTab() {\n  if (state.view === \'pack\') { try { await loadPack(); } catch (e) {} }'), 'reloadActiveTab → loadPack');
+const actClear = app.slice(app.indexOf('async function actClearTracking('), app.indexOf('async function actRemoveOrderFromShipment('));
+assert.ok(actClear.includes('await reloadActiveTab();'), '송장 삭제 후 재로드');
 // 강제 비프/음성 없음
 const pwBlock = app.slice(app.indexOf('let packWaitPrev = null;'), app.indexOf('/* v2.10.2: Realtime 안정화'));
 assert.ok(pwBlock.length > 500 && !/playOk\(|playErr\(|playDone\(|dingDong\(|soundPack\./.test(pwBlock), '대기 배지 코드에 알림음 호출 0');
@@ -163,10 +243,10 @@ assert.ok(themesJs.includes("b.classList.contains('pack-wait-badge')"), 'syncSid
 
 /* ---------- 6. index.html · config · docs ---------- */
 assert.ok(html.includes('data-theme-view="pack" data-perm="can_outbound">상품 포장<span class="fc-sb-badge" hidden></span></button>'), '사이드바 상품 포장 배지 슬롯');
-assert.ok(html.includes('assets/styles.css?v=20261229a') && html.includes('assets/themes.css?v=20261229a') && html.includes('assets/app.js?v=20261229a'), '캐시버스팅 20261229a');
-assert.ok(cfg.includes("version: '2.11.1'"), 'config version 2.11.1');
-assert.ok(existsSync(new URL('../docs/V2_11_1_20261229.md', import.meta.url)), 'docs/V2_11_1_20261229.md 존재');
-const doc = read('../docs/V2_11_1_20261229.md');
-assert.ok(doc.includes('v2.11.1') && doc.includes('?v=20261229a') && doc.includes('pack-wait-badge'), 'v2.11.1 문서');
+assert.ok(html.includes('assets/styles.css?v=20261229b') && html.includes('assets/themes.css?v=20261229b') && html.includes('assets/app.js?v=20261229b'), '캐시버스팅 20261229b');
+assert.ok(cfg.includes("version: '2.11.2'"), 'config version 2.11.2');
+assert.ok(existsSync(new URL('../docs/V2_11_2_20261229.md', import.meta.url)), 'docs/V2_11_2_20261229.md 존재');
+const doc = read('../docs/V2_11_2_20261229.md');
+assert.ok(doc.includes('v2.11.2') && doc.includes('?v=20261229b') && doc.includes('countPackWaitingWithoutTracking'), 'v2.11.2 문서');
 
-console.log('packwait-test PASSED (v2.11.1: 상품 포장 대기 배지 · 오알람 방지 · 앰버 6테마 · 사이드바 is-wait · 인쇄 무영향)');
+console.log('packwait-test PASSED (v2.11.2: 송장 미입력만 집계 · 오알람 방지 · 앰버 6테마 · 사이드바 is-wait · 인쇄 무영향)');
