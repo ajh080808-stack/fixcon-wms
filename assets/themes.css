@@ -175,8 +175,11 @@ body.auth-locked .fc-sidebar { display: none !important; }
   display: inline-flex; align-items: center; justify-content: center;
 }
 .fc-sb-badge.is-new { background: rgba(255, 255, 255, .2); color: #fff; }
+/* v2.11.1: 상품 포장 대기 배지(앰버) — 사이드바에서도 구분 */
+.fc-sb-badge.is-wait { background: #B45309; color: #fff; }
 .fc-sb-badge[hidden] { display: none; }
 .fc-sb-item.active .fc-sb-badge { background: rgba(255, 255, 255, .24); color: #fff; }
+.fc-sb-item.active .fc-sb-badge.is-wait { background: #fff; color: #92400E; }
 .fc-sb-foot { margin-top: auto; border-top: 1px solid #1E293B; padding: 12px 6px 0; display: flex; flex-direction: column; gap: 5px; flex: none; }
 .fc-sb-conn { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: #86E0BE; font-weight: 500; }
 .fc-sb-conn i { width: 6px; height: 6px; border-radius: 50%; background: #34D399; display: inline-block; flex: none; }
@@ -277,7 +280,11 @@ html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="co
 html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="cobalt-erp"],[data-theme="pink-cat"]) .lv-side { background: var(--panel); }
 
 /* 테마별 탭 배지(신규·수정요청)는 테마 포인트 색으로 */
-html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="cobalt-erp"],[data-theme="pink-cat"]) :is(.tab-badge, .sheet-badge, .pick-new-badge):not(.cancel) { background: var(--blue); color: #fff; }
+html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="cobalt-erp"],[data-theme="pink-cat"]) :is(.tab-badge, .sheet-badge, .pick-new-badge):not(.cancel):not(.pack-wait-badge) { background: var(--blue); color: #fff; }
+
+/* v2.11.1: 상품 포장 대기 배지(.pack-wait-badge)는 테마 포인트 색에 덮이지 않는 앰버 고정(흰 글씨 5.0:1) */
+html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="pro-dark"],[data-theme="cobalt-erp"],[data-theme="pink-cat"]) .tab-badge.pack-wait-badge,
+html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="pro-dark"],[data-theme="cobalt-erp"],[data-theme="pink-cat"]) .tab.active .tab-badge.pack-wait-badge { background: #B45309; color: #fff; box-shadow: none; }
 
 /* 테마 공통 라운드(기존 고정 5~6px 카드들을 --radius 로) */
 html:is([data-theme="clean-light"],[data-theme="studio-neutral"],[data-theme="pro-dark"],[data-theme="cobalt-erp"],[data-theme="pink-cat"]) :is(.order-card, .ready-group, .done-row, .req-card, .pick-line, .ready-order, .box-card, .ret-panel) { border-radius: var(--radius); }
@@ -447,6 +454,11 @@ html[data-theme="cobalt-erp"] .auth-submit { background: var(--blue); border-col
   html[data-theme="cobalt-erp"] .main { margin-left: 232px; max-width: none; padding: 16px 22px 24px; }
   html[data-theme="cobalt-erp"] .out-side { top: 76px; }
   html[data-theme="cobalt-erp"] .work-scan { top: 68px; }
+  /* v2.11.1: 상품 포장 대기 건수 증가 시 좌측 사이드바 배지도 같은 펄스로 깜박임 */
+  html[data-theme="cobalt-erp"] .fc-sb-item.is-wait-pulse .fc-sb-badge { animation: packWaitPulse 0.75s ease-in-out 3; }
+  @media (prefers-reduced-motion: reduce) {
+    html[data-theme="cobalt-erp"] .fc-sb-item.is-wait-pulse .fc-sb-badge { animation: none; }
+  }
 }
 
 /* =====================================================================
@@ -606,7 +618,7 @@ html[data-theme="pro-dark"] .tab {
 html[data-theme="pro-dark"] .tab:hover { color: var(--ink-2); }
 html[data-theme="pro-dark"] .tab.active { background: #1B2433; color: var(--ink); font-weight: 700; }
 html[data-theme="pro-dark"] .tab-dot { background: #3A4658; }
-html[data-theme="pro-dark"] :is(.tab-badge, .sheet-badge, .pick-new-badge, .theme-opt-badge):not(.cancel) { background: #2563EB; color: #fff; }
+html[data-theme="pro-dark"] :is(.tab-badge, .sheet-badge, .pick-new-badge, .theme-opt-badge):not(.cancel):not(.pack-wait-badge) { background: #2563EB; color: #fff; }
 html[data-theme="pro-dark"] .tabbar { background: var(--panel); }
 
 /* 버튼 · 입력 · 드롭다운 */

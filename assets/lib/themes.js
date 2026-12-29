@@ -241,13 +241,21 @@ export function syncSidebar(doc) {
       const tab = d.querySelector('#tabs .tab[data-view="' + view + '"]');
       let n = 0;
       let red = false;
+      let wait = false;
       if (tab) {
-        tab.querySelectorAll('.tab-badge').forEach((b) => { if (!b.hidden && b.textContent.trim()) { n += Number(b.textContent) || 0; red = true; } });
+        tab.querySelectorAll('.tab-badge').forEach((b) => {
+          if (!b.hidden && b.textContent.trim()) {
+            n += Number(b.textContent) || 0;
+            // v2.11.1: 상품 포장 대기 배지(.pack-wait-badge)는 앰버(is-wait)로 구분한다
+            if (b.classList && b.classList.contains('pack-wait-badge')) wait = true; else red = true;
+          }
+        });
         tab.querySelectorAll('.pick-new-badge').forEach((b) => { if (!b.hidden && b.textContent.trim()) n += Number(b.textContent) || 0; });
       }
       badge.textContent = n > 0 ? String(n) : '';
       badge.hidden = n <= 0;
-      badge.classList.toggle('is-new', !red);
+      badge.classList.toggle('is-new', !red && !wait);
+      badge.classList.toggle('is-wait', wait && !red);
     }
   });
   const conn = d.querySelector('#connChip');

@@ -25,4 +25,5 @@ import './orderwatch-test.mjs';
 import './v2107-test.mjs';
 import './soundpack-test.mjs';
 import './themes-test.mjs';
+import './packwait-test.mjs';
 console.log('ALL NODE TESTS PASSED');

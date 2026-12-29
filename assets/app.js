@@ -33,6 +33,7 @@ import { dispatchDetailStats, dispatchProgressText, dispatchResultFromDetail, is
 import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/packsort.js';
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
 import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
+import { PACK_WAIT_BADGE_TITLE, PACK_WAIT_PULSE_MS, normalizePackWaitCount, packWaitTransition } from './lib/packwait.js';
 import { createSoundEngine, listSounds, soundLabel } from './lib/soundpack.js';
 import {
   THEME_KEY, MASCOT_KEY, MASCOT_IMG_KEY, THEMES, THEME_IDS, DEFAULT_THEME_ID,
@@ -748,6 +749,7 @@ async function switchView(view) {
   $$('#tabbar .tabbtn[data-view]').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   syncSidebar(); // v2.11.0: 코발트 ERP 좌측 사이드바 활성 항목·배지 동기화
   closeMobileMenu();
+  refreshPackWaitBadge().catch(() => {}); // v2.11.1: 탭 전환 시 상품 포장 대기 건수 즉시 반영
   try { await VIEW_LOADERS[view](); }
   catch (err) { toast(err.message || '화면을 불러오지 못했습니다', 'err', 3800); }
 }
@@ -895,6 +897,80 @@ function applyPickNewBadge(count) {
     });
   });
 }
+/* v2.11.1: 상품 포장 탭(데스크톱 #tabs · 모바일 #tabbar)에 대기 건수 배지.
+   집계: fc_orders stage='PICKED' · paid='T' · canceled=false (loadPack 목록과 같은 기준, head count exact).
+   기존 취소 빨간 배지(.tab-badge.cancel) 옆 같은 줄의 일반 흐름에 나란히 놓여 겹치지 않는다.
+   실시간은 기존 fc-orders-v2 구독 → scanNewOrders · 20초 폴링 · loadPick/loadPack/탭 전환에서 갱신한다(새 채널 없음).
+   오알람 방지: 첫 기준값(packWaitPrev === null)에는 펄스/토스트 없음. 이후 늘어난 경우에만 펄스(+다른 탭이면 toast). */
+let packWaitPrev = null;
+let packWaitFetchInFlight = false;
+let packWaitFetchQueued = false;
+function applyPackWaitBadge(count) {
+  const n = normalizePackWaitCount(count);
+  ['#tabs .tab[data-view="pack"]', '#tabbar .tabbtn[data-view="pack"]'].forEach((sel) => {
+    $$(sel).forEach((el) => {
+      const host = el.classList.contains('tabbtn') ? (el.querySelector('.tabbtn-label') || el) : el;
+      let b = host.querySelector('[data-pack-wait-badge]');
+      if (!b) {
+        b = document.createElement('span');
+        b.className = 'tab-badge pack-wait-badge';
+        b.setAttribute('data-pack-wait-badge', '1');
+        host.appendChild(b);
+      }
+      b.title = PACK_WAIT_BADGE_TITLE;
+      b.textContent = String(n);
+      b.hidden = n === 0;
+      if (n === 0) b.classList.remove('is-pulse');
+    });
+  });
+  return n;
+}
+function pulsePackWaitBadge() {
+  const list = $$('#tabs .tab[data-view="pack"] [data-pack-wait-badge], #tabbar .tabbtn[data-view="pack"] [data-pack-wait-badge]');
+  list.forEach((b) => {
+    if (b.hidden) return;
+    b.classList.remove('is-pulse');
+    void b.offsetWidth; // 같은 클래스 재적용에도 애니메이션이 처음부터 다시 돌도록
+    b.classList.add('is-pulse');
+    clearTimeout(b._packWaitPulseTimer);
+    b._packWaitPulseTimer = setTimeout(() => { b.classList.remove('is-pulse'); }, PACK_WAIT_PULSE_MS);
+  });
+  const sbItem = document.querySelector('#fcSidebar .fc-sb-item[data-theme-view="pack"]');
+  if (sbItem) {
+    sbItem.classList.remove('is-wait-pulse');
+    void sbItem.offsetWidth;
+    sbItem.classList.add('is-wait-pulse');
+    clearTimeout(sbItem._packWaitPulseTimer);
+    sbItem._packWaitPulseTimer = setTimeout(() => { sbItem.classList.remove('is-wait-pulse'); }, PACK_WAIT_PULSE_MS);
+  }
+}
+async function fetchPackWaitCount() {
+  const { count, error } = await sb.from('fc_orders').select('order_id', { count: 'exact', head: true })
+    .eq('stage', 'PICKED').eq('paid', 'T').eq('canceled', false);
+  if (error) throw new Error(error.message || '조회 실패');
+  return normalizePackWaitCount(count);
+}
+async function refreshPackWaitBadge() {
+  if (!state.session) return null;
+  if (packWaitFetchInFlight) { packWaitFetchQueued = true; return null; }
+  packWaitFetchInFlight = true;
+  try {
+    let count;
+    try { count = await fetchPackWaitCount(); } catch (e) { return null; }
+    const t = packWaitTransition(packWaitPrev, count, state.view);
+    packWaitPrev = t.count;
+    applyPackWaitBadge(t.count);
+    if (t.pulse) pulsePackWaitBadge();
+    if (t.toast && t.toastText) toast(t.toastText, '', 3200);
+    return t;
+  } finally {
+    packWaitFetchInFlight = false;
+    if (packWaitFetchQueued) {
+      packWaitFetchQueued = false;
+      setTimeout(() => { refreshPackWaitBadge().catch(() => {}); }, 0);
+    }
+  }
+}
 /* v2.10.2: Realtime 안정화 — 끊김(CLOSED/CHANNEL_ERROR/TIMED_OUT) 시 백오프로 자동 재구독,
    SUBSCRIBED 면 카운터 리셋 + 1회 조용한 동기화. */
 function subscribeOrderChannel() {
@@ -985,6 +1061,8 @@ async function scanNewOrders(initial) {
     const fresh = diffFreshOrders(heads, state.knownOrders);
     heads.forEach((o) => state.knownOrders.add(o.order_id));
     applyPickNewBadge(countUnprinted(heads));
+    // v2.11.1: 상품 포장 대기 건수 배지 — 피킹 완료로 옮겨진 주문을 기존 스캔 흐름에서 함께 감지
+    try { await refreshPackWaitBadge(); } catch (e) {}
     // 취소(전체·부분) 확인 대기 감지 → 탭 배지 + 경고
     try {
       const pend = await fetchCancelPending();
@@ -1068,6 +1146,7 @@ async function loadPick() {
   state.pickDirty = false;
   state.orderSig = orderHeadsSignature(list);
   applyPickNewBadge(countUnprinted(list));
+  refreshPackWaitBadge().catch(() => {}); // v2.11.1: 피킹 완료 후 상품 포장 대기 건수 즉시 반영
   renderPick();
 }
 
@@ -1544,6 +1623,7 @@ async function loadPack() {
     reopenToast = Math.max(fresh.length, scanReopened);
   }
   renderPack();
+  refreshPackWaitBadge().catch(() => {}); // v2.11.1: 상품 포장 탭 대기 건수 배지 갱신
   if (reopenToast > 0) {
     toast('발송 대기 ' + reopenToast + '건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 재검수 필요)', 'ok', 5200);
   }

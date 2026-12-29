@@ -2872,3 +2872,23 @@ div.fc-kpi:hover { border-color: var(--line); }
   .sound-test-row .sound-test-label { flex: 1 1 100%; }
   .sound-test-btn { flex: 1 1 0; justify-content: center; text-align: center; }
 }
+
+/* ---------- v2.11.1: 상품 포장 탭 대기 건수 배지(.pack-wait-badge) · 새 주문 도착 펄스 ----------
+   기본 .tab-badge 모양을 그대로 쓰고 색만 앰버(#B45309 · 흰 글씨 5.0:1 AA)로 덮는다.
+   @media screen 안에만 둬서 주문서·라벨지 인쇄(@media print)에는 0줄 영향. */
+@media screen {
+  .tab-badge.pack-wait-badge { background: #B45309; color: #fff; }
+  .tab-badge.pack-wait-badge[hidden] { display: none; }
+  .tabbtn .pack-wait-badge { margin-left: 0; vertical-align: 0; }
+  .tab .pack-wait-badge + .tab-badge.cancel,
+  .tab .tab-badge.cancel + .pack-wait-badge { margin-left: 4px; }
+  .pack-wait-badge.is-pulse { animation: packWaitPulse 0.75s ease-in-out 3; }
+  @keyframes packWaitPulse {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    35% { transform: scale(1.35); box-shadow: 0 0 0 5px rgba(245, 158, 11, .45); }
+    70% { transform: scale(1.08); box-shadow: 0 0 0 2px rgba(245, 158, 11, .25); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pack-wait-badge.is-pulse { animation: none; }
+  }
+}
