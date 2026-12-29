@@ -1,15 +1,19 @@
-/* 픽스콘 스캔 알림 소리 팩 — v2.10.8
+/* 픽스콘 스캔 알림 소리 팩 — v2.10.8 / v2.11.3 건수 음성 추가
    초록색(정상 스캔) / 검수 완료 / 빨간색(오류·오스캔·오류 송장)마다 작업자가 원하는 소리를 고른다.
    - 합성 효과음(Web Audio) + 한국어 목소리 MP3(assets/sounds/, speech CLI 생성 — 저작권 0%, 외부 링크 0)
    - 설정은 이 PC 브라우저 localStorage(fc_wms_sound_prefs_v1)에만 저장(서버·DB 무관)
    - 반복 스캔 지연을 줄이려고 MP3 는 fetch → decodeAudioData 로 AudioBuffer 캐시(프리로드)
      → 디코딩 실패/오프라인/미지원이면 <audio> 태그 → 최후에는 합성 비프 fallback (절대 throw 안 함)
    - playErr() 는 진행 중인 ok/done 소리를 즉시 끊고 오류 소리를 최우선으로 낸다. (같은 소리 겹침 방지 유지)
+   - v2.11.3: 송장 스캔 시 주문서 건수 음성(cnt-1.mp3 "한 건" ~ cnt-20.mp3 "스무 건" · cnt-done.mp3 "이미 완료")을
+     playCountVoice(total, allVerified) 로 낸다. 21건 이상은 speechSynthesis 한국어 TTS fallback. 설정 countVoice(기본 true).
    이 파일은 node test/soundpack-test.mjs 에서 import 하므로 최상위에서 window/document/localStorage 를 건드리지 않는다. */
 
 export const SOUND_PREFS_KEY = 'fc_wms_sound_prefs_v1';
 export const SOUND_SLOTS = ['ok', 'done', 'err'];
-export const DEFAULT_SOUND_PREFS = Object.freeze({ ok: 'classic', done: 'same', err: 'siren_short', volume: 90, muted: false });
+export const DEFAULT_SOUND_PREFS = Object.freeze({ ok: 'classic', done: 'same', err: 'siren_short', volume: 90, muted: false, countVoice: true });
+/* v2.11.3: 송장 건수 음성 — MP3 로 미리 만든 1~20건 + 이미 완료, 그 이상은 TTS fallback */
+export const COUNT_VOICE_MAX = 20;
 
 /* 소리 정의
    kind: 'tone'  → notes [{ f, t(시작초), d(길이초), type, v(배음세기), f2?(끝주파수 슬라이드) }]
@@ -170,6 +174,29 @@ export function soundFileUrl(file) {
   return new URL('../sounds/' + file, import.meta.url).href;
 }
 
+/* v2.11.3: 송장 스캔 건수 음성
+   - allVerified === true → cnt-done.mp3 ("이미 완료")
+   - 1~20 정수            → cnt-<n>.mp3 ("한 건" ~ "스무 건")
+   - 그 외(21건 이상 등)  → null (TTS fallback) */
+export function countVoiceFile(total, allVerified) {
+  if (allVerified === true) return 'cnt-done.mp3';
+  const n = Number(total);
+  if (Number.isInteger(n) && n >= 1 && n <= COUNT_VOICE_MAX) return 'cnt-' + n + '.mp3';
+  return null;
+}
+export function countVoiceLabel(total, allVerified) {
+  if (allVerified === true) return '이미 완료';
+  const n = Number(total);
+  if (Number.isInteger(n) && n > 0) return n + '건';
+  return '';
+}
+export function countVoiceFiles() {
+  const out = [];
+  for (let i = 1; i <= COUNT_VOICE_MAX; i++) out.push('cnt-' + i + '.mp3');
+  out.push('cnt-done.mp3');
+  return out;
+}
+
 export function defaultSoundPrefs() {
   return { ...DEFAULT_SOUND_PREFS };
 }
@@ -187,6 +214,8 @@ export function normalizeSoundPrefs(raw) {
     out.volume = Math.max(0, Math.min(100, Math.round(Number.isFinite(n) ? n : DEFAULT_SOUND_PREFS.volume)));
   }
   if (typeof raw.muted === 'boolean') out.muted = raw.muted;
+  // v2.11.3: countVoice — 예전 저장값(v2.10.8~2.11.2)에는 이 필드가 없으므로 없으면 기본 true
+  if (typeof raw.countVoice === 'boolean') out.countVoice = raw.countVoice;
   return out;
 }
 
@@ -228,8 +257,35 @@ export function createSoundEngine(options = {}) {
   let prefs = loadSoundPrefs(storageOpt);
   const buffers = new Map();   // url → AudioBuffer
   const loading = new Map();   // url → Promise
-  const active = { ok: new Set(), done: new Set(), err: new Set() };
+  const active = { ok: new Set(), done: new Set(), err: new Set(), count: new Set() };
   let errBusyUntil = 0;
+  let ttsActive = false; // v2.11.3: 21건 이상 TTS 가 울리는 중인지(오류음이 오면 cancel)
+  // TTS 는 브라우저 전역 speechSynthesis — 지원 안 하면 조용히 무시(테스트에서는 options 로 주입)
+  const getSpeech = typeof options.getSpeech === 'function' ? options.getSpeech : () => {
+    try { return typeof window !== 'undefined' && window.speechSynthesis ? window.speechSynthesis : null; } catch (e) { return null; }
+  };
+  const makeUtterance = typeof options.makeUtterance === 'function' ? options.makeUtterance : (text) => {
+    try { return typeof SpeechSynthesisUtterance !== 'undefined' ? new SpeechSynthesisUtterance(text) : null; } catch (e) { return null; }
+  };
+  function cancelSpeech() {
+    if (!ttsActive) return;
+    ttsActive = false;
+    try { const sp = getSpeech(); if (sp && typeof sp.cancel === 'function') sp.cancel(); } catch (e) {}
+  }
+  function speakCount(n, vol) {
+    try {
+      const sp = getSpeech();
+      if (!sp || typeof sp.speak !== 'function') return false;
+      const u = makeUtterance(n + '건');
+      if (!u) return false;
+      u.lang = 'ko-KR';
+      try { u.volume = Math.max(0, Math.min(1, vol)); } catch (e) {}
+      try { if (typeof sp.cancel === 'function') sp.cancel(); } catch (e) {}
+      ttsActive = true;
+      sp.speak(u);
+      return true;
+    } catch (e) { ttsActive = false; return false; }
+  }
 
   function getPrefs() { return { ...prefs }; }
   function setPrefs(next) {
@@ -266,6 +322,8 @@ export function createSoundEngine(options = {}) {
   }
   function stopAll() {
     for (const slot of SOUND_SLOTS) stopSlot(slot);
+    stopSlot('count');
+    cancelSpeech();
     errBusyUntil = 0;
   }
 
@@ -388,6 +446,7 @@ export function createSoundEngine(options = {}) {
   }
 
   function synthFallback(slot, delay, vol) {
+    if (slot === 'count') return; // v2.11.3: 건수 음성은 실패해도 비프 대체 없이 조용히 무시
     if (slot === 'err') { scheduleSiren('err', findSound('err', 'siren_short'), delay, vol); return; }
     if (slot === 'done') { scheduleTones('done', findSound('done', 'fanfare').notes, delay, vol); return; }
     scheduleTones('ok', findSound('ok', 'classic').notes, delay, vol);
@@ -458,8 +517,8 @@ export function createSoundEngine(options = {}) {
     }
     const now = Date.now();
     if (targetSlot === 'err') {
-      // 오류 소리가 최우선 — 울리고 있는 정상/완료 소리를 즉시 끊는다.
-      stopSlot('ok'); stopSlot('done');
+      // 오류 소리가 최우선 — 울리고 있는 정상/완료/건수 음성을 즉시 끊는다.
+      stopSlot('ok'); stopSlot('done'); stopSlot('count'); cancelSpeech();
       if (!force) {
         if (now < errBusyUntil) return false; // 같은 오류음이 울리는 중이면 겹치지 않게 무시
         stopSlot('err');
@@ -497,11 +556,60 @@ export function createSoundEngine(options = {}) {
     return Promise.all(list.map((u) => loadBuffer(u))).then((res) => res.filter(Boolean).length).catch(() => 0);
   }
 
+  /* v2.11.3: 건수 음성 MP3(cnt-1~20 · cnt-done)를 조용히 비동기로 미리 디코딩해 첫 스캔 지연을 줄인다. */
+  function preloadCountVoices() {
+    try {
+      const ctx = getCtx();
+      if (!ctx) return Promise.resolve(0);
+      const list = countVoiceFiles().map((f) => soundFileUrl(f));
+      return Promise.all(list.map((u) => loadBuffer(u))).then((res) => res.filter(Boolean).length).catch(() => 0);
+    } catch (e) { return Promise.resolve(0); }
+  }
+
+  /* v2.11.3: 송장 스캔 건수 음성 재생.
+     - muted · volume<=0 · prefs.countVoice===false → no-op
+     - 오류음(errBusyUntil)이 울리는 동안은 오류 우선으로 무시
+     - 진행 중인 ok/done/이전 count 음성만 정리하고 cnt-*.mp3 를 기존 AudioBuffer 캐시 경로로 재생
+     - 21건 이상은 TTS(ko-KR) fallback, 미지원 환경이면 조용히 false */
+  function startCountVoice(total, allVerified, force) {
+    try {
+      if (prefs.muted || Number(prefs.volume) <= 0) return false;
+      if (!force && (prefs.countVoice === false || Date.now() < errBusyUntil)) return false;
+      const file = countVoiceFile(total, allVerified);
+      const n = Number(total);
+      const useTts = !file && Number.isInteger(n) && n > COUNT_VOICE_MAX;
+      if (!file && !useTts) return false;
+      stopSlot('ok'); stopSlot('done'); stopSlot('count');
+      cancelSpeech();
+      const ctx = getCtx();
+      if (ctx) {
+        try { if (ctx.state === 'suspended' && typeof ctx.resume === 'function') ctx.resume(); } catch (e) {}
+      }
+      const vol = Math.max(0, Math.min(1, Number(prefs.volume) / 100));
+      if (file) { scheduleFile('count', file, 0, vol); return true; }
+      return speakCount(n, vol);
+    } catch (e) { return false; }
+  }
+  function playCountVoice(total, allVerified) {
+    try { return startCountVoice(total, allVerified, false); } catch (e) { return false; }
+  }
+  /* [미리 듣기: 세 건] — countVoice 토글 OFF 여도 들려준다(음소거·볼륨 0 은 기존 preview 와 같이 무음) */
+  function previewCountVoice(total, allVerified) {
+    try {
+      if (prefs.muted || Number(prefs.volume) <= 0) return false;
+      errBusyUntil = 0;
+      return startCountVoice(total, allVerified, true);
+    } catch (e) { return false; }
+  }
+
   return {
     getPrefs, setPrefs, updatePrefs, resetPrefs,
     play, preview, stopSlot, stopAll, preload,
+    playCountVoice, previewCountVoice, preloadCountVoices,
     loadBuffer, // 테스트·진단용
     isErrBusy: () => Date.now() < errBusyUntil,
+    isCountActive: () => active.count.size > 0,
+    isCountingTts: () => ttsActive,
     isBuffered: (file) => buffers.has(soundFileUrl(file))
   };
 }

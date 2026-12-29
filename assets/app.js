@@ -34,7 +34,7 @@ import { sortPackCards, isAutoReopenedCard, isAutoReopenedShip } from './lib/pac
 import { buildPackRecipientHtml } from './lib/packrecipient.js';
 import { orderHeadsSignature, nextBackoffMs, diffFreshOrders, countUnprinted } from './lib/orderwatch.js';
 import { PACK_WAIT_BADGE_TITLE, PACK_WAIT_PULSE_MS, normalizePackWaitCount, packWaitTransition, countPackWaitingWithoutTracking } from './lib/packwait.js';
-import { createSoundEngine, listSounds, soundLabel } from './lib/soundpack.js';
+import { createSoundEngine, listSounds, soundLabel, countVoiceLabel } from './lib/soundpack.js';
 import {
   THEME_KEY, MASCOT_KEY, MASCOT_IMG_KEY, THEMES, THEME_IDS, DEFAULT_THEME_ID,
   normalizeThemeId, themeById, getStoredTheme, applyTheme, themeToastText,
@@ -159,6 +159,8 @@ function preloadSoundsOnce() {
   if (soundPreloaded) return;
   soundPreloaded = true;
   try { Promise.resolve(soundPack.preload()).catch(() => {}); } catch (e) {}
+  // v2.11.3: 건수 음성 MP3(cnt-1~20 · cnt-done)도 조용히 비동기로 미리 디코딩
+  try { Promise.resolve(soundPack.preloadCountVoices()).catch(() => {}); } catch (e) {}
 }
 function playOk() {
   if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate(30); return; }
@@ -176,8 +178,17 @@ function playDone() {
 function playErr() {
   if (!device.sound) { if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]); return; }
   resumeAudioCtx();
-  soundPack.play('err'); // 진행 중인 ok/done 소리는 엔진이 즉시 끊고 오류 소리를 최우선 재생
+  soundPack.play('err'); // 진행 중인 ok/done/건수 음성은 엔진이 즉시 끊고 오류 소리를 최우선 재생
   if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]);
+}
+/* v2.11.3: 송장 스캔 시 주문서 건수 음성 안내("한 건"~"스무 건" · "이미 완료" / 21건 이상은 자동 TTS).
+   건수 음성이 실제로 나갔으면 true — startVerify() 는 true 면 playOk() 를 생략해 소리 겹침을 막는다. */
+function playCountVoice(total, allVerified) {
+  if (!device.sound) return false; // 효과음 꺼짐 → 기존 playOk() 진동 폴백에 맡긴다
+  resumeAudioCtx();
+  const played = soundPack.playCountVoice(total, allVerified);
+  if (played && device.vibe && navigator.vibrate) navigator.vibrate(30);
+  return played;
 }
 
 /* ---------------- 스캔 알림 소리 설정 카드([설정] 탭) ---------------- */
@@ -194,6 +205,8 @@ function renderSoundSettings() {
   if (volVal) volVal.textContent = prefs.volume + '%';
   const mute = $('#soundMuted');
   if (mute) mute.checked = !!prefs.muted;
+  const countVoice = $('#soundCountVoice');
+  if (countVoice) countVoice.checked = prefs.countVoice !== false;
   const wrap = $('#soundOptionSections');
   if (!wrap) return;
   wrap.innerHTML = SOUND_SECTIONS.map((sec) => {
@@ -1912,17 +1925,23 @@ async function actPackNoTracking(orderId) {
 }
 
 /* ---------- 2차 검수 (상품 포장: 송장 → 주문서 바코드) ---------- */
-async function startVerify(trackingRaw) {
+async function startVerify(trackingRaw, opts) {
   const tracking = String(trackingRaw || '').replace(/[^0-9]/g, '');
   if (!/^[0-9]{8,14}$/.test(tracking)) { playErr(); toast('송장번호는 숫자 8~14자리여야 합니다', 'err'); return; }
   try {
     const res = await rpc('fc_lookup_tracking', { p_tracking_no: tracking });
     state.pack.verify = { tracking, data: res };
     renderVerifyPanel();
+    // v2.11.3: 송장 스캔 건수 음성 — renderVerifyPanel() 과 같은 기준(total · all_verified)으로 읽는다.
+    // 주문서 바코드로 패널을 연 경우(opts.countVoice === false)에는 건수 음성을 내지 않는다("송장 찍을 때만").
+    const total = Math.max(0, Number(res.total != null ? res.total : (Array.isArray(res.orders) ? res.orders.length : 0)) || 0);
+    const countOn = !(opts && opts.countVoice === false);
     if (res.all_verified) {
+      if (countOn) playCountVoice(total, true); // "이미 완료"
       toast('이 송장은 이미 2차 검수 완료된 묶음입니다', 'ok', 2600);
     } else {
-      playOk();
+      const counted = countOn ? playCountVoice(total, false) : false; // "한 건"~"스무 건"(21건 이상은 TTS)
+      if (!counted) playOk(); // 건수 음성이 나갔으면 정상 스캔음은 생략(겹침 방지)
       flash('ok', '송장 확인', '<span class="mono">' + esc(tracking) + '</span> · 주문서 ' + res.total + '장 중 ' + (res.total - res.verified) + '장 남음');
     }
     const input = $('#verifyScanInput'); if (input) input.focus();
@@ -5303,7 +5322,8 @@ async function routePackOrderScan(oid) {
     highlightScanTarget('[data-pack-order="' + oid + '"]');
     if (ship && ship.tracking_no) {
       const wasVerified = !!(link.verified_at);
-      await startVerify(ship.tracking_no);
+      // v2.11.3: 주문서 바코드로 패널을 여는 것이므로 건수 음성은 생략("송장 찍을 때만")
+      await startVerify(ship.tracking_no, { countVoice: false });
       if (!state.pack.verify) return;
       if (wasVerified) { toast('이미 검수 완료된 주문서입니다: ' + oid, '', 2200); return; }
       // 이 주문서를 바로 검수할지 안내 — 패널에서 주문서를 한 번 더 찍어도 된다
@@ -6050,6 +6070,17 @@ function bindStaticEvents() {
   $('#btnSoundTestOk').addEventListener('click', () => { unlockAudio(); soundPack.preview('ok'); toast('🟢 정상 스캔 소리 테스트', '', 1200); });
   $('#btnSoundTestDone').addEventListener('click', () => { unlockAudio(); soundPack.preview('done'); toast('✅ 검수 완료 소리 테스트', '', 1200); });
   $('#btnSoundTestErr').addEventListener('click', () => { unlockAudio(); soundPack.preview('err'); toast('🔴 오류 소리 테스트', 'err', 1200); });
+  /* v2.11.3: 송장 스캔 건수 음성 안내 토글 · [미리 듣기: 세 건] */
+  $('#soundCountVoice').addEventListener('change', (e) => {
+    soundPack.updatePrefs({ countVoice: !!e.target.checked });
+    if (e.target.checked) unlockAudio();
+    toast(e.target.checked ? '송장 스캔 건수 음성 안내 켜짐' : '송장 스캔 건수 음성 안내 꺼짐', '', 1500);
+  });
+  $('#btnCountVoicePreview').addEventListener('click', () => {
+    unlockAudio();
+    soundPack.previewCountVoice(3, false);
+    toast('건수 음성 미리듣기 · ' + countVoiceLabel(3, false), '', 1400);
+  });
   $('#soundOptionSections').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-sound-slot]');
     if (chip) { unlockAudio(); selectSoundSetting(chip.dataset.soundSlot, chip.dataset.soundId); return; }

@@ -185,16 +185,16 @@ assert.ok(!baseCss.includes('data-theme'), 'styles.css 에 테마 규칙 없음(
 
 /* ---------- 6. index.html 배선 — FOUC 방지 인라인 스크립트 · 리소스 ---------- */
 const headInline = html.indexOf("localStorage.getItem('fc_wms_theme_v1')");
-const stylesLink = html.indexOf('assets/styles.css?v=20261229b');
-const themesLink = html.indexOf('assets/themes.css?v=20261229b');
+const stylesLink = html.indexOf('assets/styles.css?v=20261229c');
+const themesLink = html.indexOf('assets/themes.css?v=20261229c');
 assert.ok(headInline > 0 && stylesLink > 0 && themesLink > 0, '인라인 스크립트·테마 CSS 링크 존재');
 assert.ok(headInline < stylesLink && stylesLink < themesLink, 'head 인라인 스크립트가 CSS 보다 먼저 실행(FOUC 방지)');
 assert.ok(html.indexOf("document.documentElement.setAttribute('data-theme', t)") < stylesLink, '첫 페인트 전 data-theme 적용');
 assert.ok(html.includes("if (!t || ok.indexOf(t) < 0) t = 'default';"), '잘못된 저장값은 default');
 for (const id of ['clean-light', 'studio-neutral', 'pro-dark', 'cobalt-erp', 'pink-cat']) assert.ok(html.includes("'" + id + "'"), '인라인 스크립트 허용 목록 ' + id);
 assert.ok(html.includes("if (localStorage.getItem('fc_wms_theme_mascot_v1') === '0') document.documentElement.setAttribute('data-theme-mascot', 'off');"), '마스코트 숨김 FOUC 방지');
-assert.ok(html.includes('assets/app.js?v=20261229b'), 'app.js 캐시버스팅 l');
-assert.ok(html.includes('assets/themes.css?v=20261229b'), 'themes.css 캐시버스팅 l');
+assert.ok(html.includes('assets/app.js?v=20261229c'), 'app.js 캐시버스팅 l');
+assert.ok(html.includes('assets/themes.css?v=20261229c'), 'themes.css 캐시버스팅 l');
 assert.ok(html.includes('id="fcSidebar"') && html.includes('id="fcMascot"') && html.includes('id="fcAvatarImg"') && html.includes('id="fcMascotImg"'), '테마 전용 마크업');
 assert.equal((html.match(/data-theme-view="/g) || []).length, 10, '사이드바 항목 10개(탭 10개와 동일)');
 for (const v of ['pick', 'pack', 'ready', 'done', 'stock', 'inbound', 'returns', 'logs', 'settings', 'requests']) assert.ok(html.includes('data-theme-view="' + v + '"'), '사이드바 ' + v);
@@ -217,7 +217,7 @@ assert.ok(app.includes('applyMascotVisible(!!e.target.checked, document, localSt
 const themeClickBlock = app.slice(app.indexOf("const themeGrid = $('#themeGrid');"), app.indexOf("const mascotShow = $('#themeMascotShow');"));
 assert.ok(themeClickBlock.length > 0 && !/fetch\(|rpc\(|api\(|sb\./.test(themeClickBlock), '테마 클릭 핸들러에 네트워크 호출 0');
 assert.ok(guide.includes('🎨 화면 테마 설정 — [설정] 탭에서 기본(지금 그대로)'), 'guide.js 테마 한 줄');
-assert.ok(cfg.includes("version: '2.11.2'"), 'config version 2.11.0');
+assert.ok(cfg.includes("version: '2.11.3'"), 'config version 2.11.0');
 assert.ok(doc.includes('v2.11.0') && doc.includes('?v=20261224l') && doc.includes('clean-light') && doc.includes('pink-cat'), 'docs/V2_11_0_20261224.md');
 
 /* ---------- 8. 마스코트 이미지 ---------- */
