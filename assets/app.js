@@ -159,7 +159,7 @@ function preloadSoundsOnce() {
   if (soundPreloaded) return;
   soundPreloaded = true;
   try { Promise.resolve(soundPack.preload()).catch(() => {}); } catch (e) {}
-  // v2.11.3: 건수 음성 MP3(cnt-1~20 · cnt-done)도 조용히 비동기로 미리 디코딩
+  // v2.11.3: 건수 음성 MP3(cnt-1~20 · cnt-add-1~20 · cnt-done)도 조용히 비동기로 미리 디코딩
   try { Promise.resolve(soundPack.preloadCountVoices()).catch(() => {}); } catch (e) {}
 }
 function playOk() {
@@ -181,12 +181,12 @@ function playErr() {
   soundPack.play('err'); // 진행 중인 ok/done/건수 음성은 엔진이 즉시 끊고 오류 소리를 최우선 재생
   if (device.vibe && navigator.vibrate) navigator.vibrate([200, 80, 200, 80, 300]);
 }
-/* v2.11.3: 송장 스캔 시 주문서 건수 음성 안내("한 건"~"스무 건" · "이미 완료" / 21건 이상은 자동 TTS).
+/* v2.11.3/v2.11.4: 송장 스캔 시 주문서 건수 음성 안내("한 건"~"스무 건" · "이미 완료" / 기존 검수가 있으면 "추가 한 건"~"추가 스무 건" · 21건 이상은 자동 TTS).
    건수 음성이 실제로 나갔으면 true — startVerify() 는 true 면 playOk() 를 생략해 소리 겹침을 막는다. */
-function playCountVoice(total, allVerified) {
+function playCountVoice(total, allVerified, verifiedCount) {
   if (!device.sound) return false; // 효과음 꺼짐 → 기존 playOk() 진동 폴백에 맡긴다
   resumeAudioCtx();
-  const played = soundPack.playCountVoice(total, allVerified);
+  const played = soundPack.playCountVoice(total, allVerified, verifiedCount);
   if (played && device.vibe && navigator.vibrate) navigator.vibrate(30);
   return played;
 }
@@ -1588,8 +1588,8 @@ async function reloadActiveTab() {
 const PACK_LIMIT = 500;
 async function loadPack() {
   // v2.8: 정규화 수령인 이름만 같은 주문이 2장 이상이면 자동으로 한 묶음으로 묶는다(배송방법 무관 · 멱등).
-  // v2.10.4(DB 013): 발송 대기(PACKED · READY_NO_TRACKING)까지 넘어간 묶음과 같은 수령인 이름의 추가 주문이
-  //   들어오면 fc_auto_pair_scan 이 그 묶음을 상품 포장(OPEN)으로 자동 복귀시킨다(송장 유지 · 재검수 초기화).
+  // v2.10.4(DB 013) → v2.11.4(DB 017): 발송 대기(PACKED · READY_NO_TRACKING)까지 넘어간 묶음과 같은 수령인 이름의 추가 주문이
+  //   들어오면 fc_auto_pair_scan 이 그 묶음을 상품 포장(OPEN)으로 자동 복귀시킨다(송장 유지 · 기존 검수 유지 · 추가분만 스캔).
   //   반환 reopened = 이번 스캔에서 자동 복귀시킨 건수. (pick 트리거가 먼저 복귀시키면 0 일 수 있다)
   let pairRes = null;
   try { pairRes = await rpc('fc_auto_pair_scan', {}); } catch (e) {}
@@ -1654,7 +1654,7 @@ async function loadPack() {
   renderPack();
   refreshPackWaitBadge().catch(() => {}); // v2.11.1: 상품 포장 탭 대기 건수 배지 갱신
   if (reopenToast > 0) {
-    toast('발송 대기 ' + reopenToast + '건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 재검수 필요)', 'ok', 5200);
+    toast('발송 대기 ' + reopenToast + '건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 기존 검수 유지 · 추가분만 스캔)', 'ok', 5200);
   }
 }
 
@@ -1772,10 +1772,10 @@ function packCardHtml(c) {
   }
   const ship = c.ship || {};
   const cls = 'grp-c' + (Number(ship.shipment_id || 0) % 8);
-  // v2.10.4: 발송 대기에서 자동 복귀한 묶음 — 눈에 띄는 테두리 + 상단 배지(송장 유지 · 재검수 필요)
+  // v2.10.4 → v2.11.4: 발송 대기에서 자동 복귀한 묶음 — 눈에 띄는 테두리 + 상단 배지(송장 유지 · 기존 검수 유지 · 추가분만 스캔)
   const reopened = isAutoReopenedCard(c);
   const reopenedBanner = reopened
-    ? '<div class="auto-reopened-banner" data-auto-reopened-banner="1">🔄 발송 대기에서 복귀 · 추가 주문 합쳐짐 (송장 유지 · 재검수 필요)</div>'
+    ? '<div class="auto-reopened-banner" data-auto-reopened-banner="1">🔄 발송 대기에서 복귀 · 추가 주문 합쳐짐 (송장 유지 · 기존 검수 유지 · 추가분만 스캔)</div>'
     : '';
   const verifiedCount = c.links.filter((l) => l.verified_at).length;
   const total = c.orders.length;
@@ -1932,15 +1932,17 @@ async function startVerify(trackingRaw, opts) {
     const res = await rpc('fc_lookup_tracking', { p_tracking_no: tracking });
     state.pack.verify = { tracking, data: res };
     renderVerifyPanel();
-    // v2.11.3: 송장 스캔 건수 음성 — renderVerifyPanel() 과 같은 기준(total · all_verified)으로 읽는다.
+    // v2.11.3: 송장 스캔 건수 음성 — renderVerifyPanel() 과 같은 기준(total · all_verified · verified)으로 읽는다.
+    // v2.11.4(DB 017): 기존 검수가 유지된 추가 주문 묶음(예: 10/11 완료)은 남은 추가분만 "추가 한 건" 등으로 알려 준다.
     // 주문서 바코드로 패널을 연 경우(opts.countVoice === false)에는 건수 음성을 내지 않는다("송장 찍을 때만").
     const total = Math.max(0, Number(res.total != null ? res.total : (Array.isArray(res.orders) ? res.orders.length : 0)) || 0);
+    const verified = Math.max(0, Number(res.verified != null ? res.verified : (Array.isArray(res.orders) ? res.orders.filter((o) => o.verified_at).length : 0)) || 0);
     const countOn = !(opts && opts.countVoice === false);
     if (res.all_verified) {
-      if (countOn) playCountVoice(total, true); // "이미 완료"
+      if (countOn) playCountVoice(total, true, verified); // "이미 완료"
       toast('이 송장은 이미 2차 검수 완료된 묶음입니다', 'ok', 2600);
     } else {
-      const counted = countOn ? playCountVoice(total, false) : false; // "한 건"~"스무 건"(21건 이상은 TTS)
+      const counted = countOn ? playCountVoice(total, false, verified) : false; // "한 건"~"스무 건" · 기존 검수 있으면 "추가 N건"(21건 이상은 TTS)
       if (!counted) playOk(); // 건수 음성이 나갔으면 정상 스캔음은 생략(겹침 방지)
       flash('ok', '송장 확인', '<span class="mono">' + esc(tracking) + '</span> · 주문서 ' + res.total + '장 중 ' + (res.total - res.verified) + '장 남음');
     }
@@ -2322,7 +2324,7 @@ function readyCardHtml(g) {
   if (!isNoTrack) actions.push('<button class="btn small primary" type="button" data-ready-track="' + esc(sid) + '">' + (ship.tracking_no ? '송장 수정' : '송장 입력') + '</button>');
   if (!isNoTrack && ship.tracking_no) actions.push('<button class="btn small ghost" type="button" data-ready-clear-track="' + esc(sid) + '" title="송장번호를 지우고 미입력으로 되돌립니다(검수 초기화)">송장 삭제</button>');
   actions.push('<button class="btn small" type="button" data-ready-revert="' + esc(sid) + '" title="검수·포장을 초기화하고 [상품 포장]으로 되돌립니다">상품 포장으로 되돌리기</button>');
-  actions.push('<button class="btn small" type="button" data-ready-merge-add="' + esc(sid) + '" title="상품 포장의 주문서를 이 묶음에 추가하고 전원 재검수합니다">+ 주문 추가 합치기</button>');
+  actions.push('<button class="btn small" type="button" data-ready-merge-add="' + esc(sid) + '" title="상품 포장의 주문서를 이 묶음에 추가합니다 (기존 검수 유지 · 추가분만 스캔)">+ 주문 추가 합치기</button>');
   let handoff = '';
   if (isNoTrack) {
     const ord0 = g.orders[0] || {};
@@ -2984,13 +2986,13 @@ async function openAddOrdersModal(shipmentId) {
     '</label>';
   }).join('') : '<div class="dim small">상품 포장(PICKED) 주문서가 없습니다.</div>';
   const body = '<div class="dim small" style="margin-bottom:8px">묶음 #' + esc(shipmentId) + (ship.tracking_no ? ' · 송장 ' + esc(ship.tracking_no) : '') +
-    ' 에 추가할 [상품 포장] 주문서를 고르거나 주문번호를 직접 넣으세요.<br/>합치면 기존 묶음은 <b>상품 포장</b>으로 내려가고 <b>2차 검수를 처음부터 다시</b> 합니다.</div>' +
+    ' 에 추가할 [상품 포장] 주문서를 고르거나 주문번호를 직접 넣으세요.<br/>합치면 기존 묶음은 <b>상품 포장</b>으로 내려가고, 이미 검수한 주문은 검수 기록을 그대로 두고 <b>새로 합친 주문만</b> 다시 스캔합니다.</div>' +
     '<label class="field span2"><span>주문번호 직접 입력 (쉼표·줄바꿈 구분)</span>' +
     '<input class="input mono" id="mergeDirectInput" data-scan-input type="text" placeholder="20261222-0000054" autocomplete="off" /></label>' +
     '<div class="merge-order-list">' + rowsHtml + '</div>' +
     '<div class="form-error error-box" id="mergeError" hidden></div>';
   const ctl = showModal({
-    title: '+ 주문 추가 합치기', sub: '묶음 #' + shipmentId + ' → 상품 포장(재검수)', bodyHtml: body, wide: true,
+    title: '+ 주문 추가 합치기', sub: '묶음 #' + shipmentId + ' → 상품 포장(추가분만 스캔)', bodyHtml: body, wide: true,
     footHtml: '<button class="btn primary" type="button" id="mergeAddBtn">선택 주문 합치기</button><button class="btn ghost" type="button" id="mergeAddCancel">취소</button>',
     onClose: () => { delete document.body.dataset.scanBlock; }
   });
@@ -3007,8 +3009,8 @@ async function openAddOrdersModal(shipmentId) {
     try {
       const res = await rpc('fc_merge_into_shipment', { p_target_shipment_id: Number(shipmentId), p_order_ids: ids });
       playOk();
-      flash('ok', '주문 합치기 완료', '묶음 #' + esc(shipmentId) + ' → 상품 포장 · 재검수 필요');
-      toast('주문서 ' + (res.added || 0) + '장을 묶음 #' + shipmentId + ' 에 합쳤습니다 · 상품 포장으로 내려갔습니다(재검수)', 'ok', 3800);
+      flash('ok', '주문 합치기 완료', '묶음 #' + esc(shipmentId) + ' → 상품 포장 · 추가분만 스캔');
+      toast('주문서 ' + (res.added || 0) + '장을 묶음 #' + shipmentId + ' 에 합쳤습니다 · 상품 포장으로 내려갔습니다(기존 검수 유지 · 추가분만 스캔)', 'ok', 3800);
       ctl.close();
       if (state.pack.verify) { state.pack.verify = null; renderVerifyPanel(); }
       await reloadActiveTab();
@@ -3026,7 +3028,7 @@ function openMergeConfirmModal(opt) {
     '<div class="merge-tracking mono">송장 ' + esc(opt.tracking) + '</div>' +
     '<div class="dim small">기존 묶음 #' + esc(targetShip) + ' · ' + esc(statusLabel) + ' · 주문서 ' + esc(members) + '장' + (t.recipient_name ? ' · ' + esc(t.recipient_name) : '') + '</div>' +
     '<div class="merge-ask">' + esc(ask) + '</div>' +
-    '<div class="merge-warn">합치면 기존 묶음은 <b>상품 포장</b>으로 내려가고 2차 검수를 처음부터 다시 해야 합니다. 기존 주문을 포함해 박스를 다시 확인하세요.</div>' +
+    '<div class="merge-warn">합치면 기존 묶음은 <b>상품 포장</b>으로 내려갑니다. 이미 검수한 주문은 검수 기록이 유지되고 <b>새로 합친 주문만</b> 스캔하면 됩니다.</div>' +
     (opt.orderIds && opt.orderIds.length ? '<div class="dim small">합칠 주문서: ' + opt.orderIds.map(esc).join(', ') + '</div>' : '') +
     '</div>';
   const ctl = showModal({
@@ -3041,8 +3043,8 @@ function openMergeConfirmModal(opt) {
     try {
       const res = await rpc('fc_merge_into_shipment', { p_target_shipment_id: targetShip, p_order_ids: opt.orderIds || [] });
       playOk();
-      flash('ok', '기존 송장에 합쳤습니다', '묶음 #' + esc(targetShip) + ' → 상품 포장 · 재검수 필요');
-      toast('기존 송장 묶음 #' + targetShip + ' 에 주문서 ' + (res.added || 0) + '장을 합쳤습니다 · 상품 포장으로 내려가 재검수하세요', 'ok', 3800);
+      flash('ok', '기존 송장에 합쳤습니다', '묶음 #' + esc(targetShip) + ' → 상품 포장 · 추가분만 스캔');
+      toast('기존 송장 묶음 #' + targetShip + ' 에 주문서 ' + (res.added || 0) + '장을 합쳤습니다 · 기존 검수는 유지되고 추가분만 스캔하면 됩니다', 'ok', 3800);
       ctl.close();
       if (state.pack.verify) { state.pack.verify = null; renderVerifyPanel(); }
       await reloadActiveTab();
@@ -3211,6 +3213,38 @@ function downloadStockExcel() {
     XLSX.writeFile(wb, name);
     toast('재고 엑셀을 저장했습니다 · ' + rows.length + '개 품목 · ' + name, 'ok', 3600);
   } catch (err) { toast('재고 엑셀을 만들지 못했습니다: ' + ((err && err.message) || ''), 'err', 4200); }
+}
+/* v2.11.4: [신상품 가져오기] — fixcon-sync POST /wms/catalog/sync 로 카페24 신상품·신규 옵션을 기다리지 않고 지금 바로 가져온다.
+   서버는 카페24 GET 읽기 전용 + fc_items insert-only(기존 행 수정 없음). 10분마다 자동 확인은 그대로 돕니다. */
+async function syncCatalogNow() {
+  const btn = $('#btnCatalogSync');
+  if (btn && btn.disabled) return;
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '가져오는 중...'; }
+  try {
+    const res = await api('/wms/catalog/sync', { method: 'POST' });
+    if (res && res.already_running) {
+      toast('지금 신상품을 확인 중이에요. 잠시 후 다시 눌러 주세요.', '', 3400);
+      return;
+    }
+    if (res && res.ok === false) {
+      toast('신상품 확인 실패 — ' + ((res && res.error) || '잠시 후 다시 시도해 주세요'), 'err', 4600);
+      return;
+    }
+    const added = Math.max(0, Number(res && res.added) || 0);
+    const checked = Math.max(0, Number((res && (res.existing != null ? res.existing : res.variants)) || 0));
+    if (added > 0) {
+      toast('신상품 ' + added + '개 추가했어요!', 'ok', 4200);
+      try { await loadCore(); } catch (e) { await refreshCoreStock(); }
+      await loadStock();
+    } else {
+      toast('새로 추가된 상품이 없어요 (전체 ' + checked + '개 확인)', 'ok', 3400);
+    }
+  } catch (err) {
+    toast((err && err.message) || '신상품을 가져오지 못했습니다', 'err', 4200);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label || '신상품 가져오기'; }
+  }
 }
 function renderStock() {
   renderPrefixSelect('stockPrefix', state.stock, stockBaseFiltered());
@@ -5980,6 +6014,7 @@ function bindStaticEvents() {
   $('#stockOnlyStock').addEventListener('change', (e) => { state.stock.onlyStock = e.target.checked; state.stock.page = 1; renderStock(); });
   bindSmartSearch('#stockSearch', '#stockSearchClear', (v) => { state.stock.search = v; state.stock.page = 1; renderStock(); });
   $('#btnStockExcel').addEventListener('click', downloadStockExcel);
+  $('#btnCatalogSync').addEventListener('click', syncCatalogNow);
   $('#btnStockLabelPick').addEventListener('click', async () => {
     const b = stockFilterToBulk(state.stock);
     state.bulk.cat1 = b.cat1; state.bulk.cat2 = b.cat2; state.bulk.cat3 = b.cat3; state.bulk.cat4 = b.cat4;
@@ -6080,6 +6115,12 @@ function bindStaticEvents() {
     unlockAudio();
     soundPack.previewCountVoice(3, false);
     toast('건수 음성 미리듣기 · ' + countVoiceLabel(3, false), '', 1400);
+  });
+  /* v2.11.4: [미리 듣기: 추가 한 건] — 기존 검수가 유지된 추가 주문 건(11/11 중 10 완료 → 추가 1건) 음성 */
+  $('#btnCountAddVoicePreview').addEventListener('click', () => {
+    unlockAudio();
+    soundPack.previewCountVoice(11, false, 10);
+    toast('건수 음성 미리듣기 · ' + countVoiceLabel(11, false, 10), '', 1400);
   });
   $('#soundOptionSections').addEventListener('click', (e) => {
     const chip = e.target.closest('[data-sound-slot]');

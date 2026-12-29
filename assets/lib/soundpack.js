@@ -1,4 +1,4 @@
-/* 픽스콘 스캔 알림 소리 팩 — v2.10.8 / v2.11.3 건수 음성 추가
+/* 픽스콘 스캔 알림 소리 팩 — v2.10.8 / v2.11.3 건수 음성 추가 / v2.11.4 추가 주문 건 분리 안내
    초록색(정상 스캔) / 검수 완료 / 빨간색(오류·오스캔·오류 송장)마다 작업자가 원하는 소리를 고른다.
    - 합성 효과음(Web Audio) + 한국어 목소리 MP3(assets/sounds/, speech CLI 생성 — 저작권 0%, 외부 링크 0)
    - 설정은 이 PC 브라우저 localStorage(fc_wms_sound_prefs_v1)에만 저장(서버·DB 무관)
@@ -6,7 +6,10 @@
      → 디코딩 실패/오프라인/미지원이면 <audio> 태그 → 최후에는 합성 비프 fallback (절대 throw 안 함)
    - playErr() 는 진행 중인 ok/done 소리를 즉시 끊고 오류 소리를 최우선으로 낸다. (같은 소리 겹침 방지 유지)
    - v2.11.3: 송장 스캔 시 주문서 건수 음성(cnt-1.mp3 "한 건" ~ cnt-20.mp3 "스무 건" · cnt-done.mp3 "이미 완료")을
-     playCountVoice(total, allVerified) 로 낸다. 21건 이상은 speechSynthesis 한국어 TTS fallback. 설정 countVoice(기본 true).
+     playCountVoice(total, allVerified, verifiedCount) 로 낸다. 21건 이상은 speechSynthesis 한국어 TTS fallback. 설정 countVoice(기본 true).
+   - v2.11.4(DB 017): 추가 주문이 합쳐져 기존 검수가 유지된 묶음(예: 10/11 완료)을 찍으면
+     남은 추가분만 "추가 한 건"~"추가 스무 건"(cnt-add-1~20.mp3) 로 알려 준다. 20건 초과 추가분은 TTS "추가 N건".
+     처음 찍는 묶음(검수 0)은 기존처럼 "한 건"~"스무 건".
    이 파일은 node test/soundpack-test.mjs 에서 import 하므로 최상위에서 window/document/localStorage 를 건드리지 않는다. */
 
 export const SOUND_PREFS_KEY = 'fc_wms_sound_prefs_v1';
@@ -174,25 +177,40 @@ export function soundFileUrl(file) {
   return new URL('../sounds/' + file, import.meta.url).href;
 }
 
-/* v2.11.3: 송장 스캔 건수 음성
+/* v2.11.3 / v2.11.4: 송장 스캔 건수 음성
    - allVerified === true → cnt-done.mp3 ("이미 완료")
-   - 1~20 정수            → cnt-<n>.mp3 ("한 건" ~ "스무 건")
-   - 그 외(21건 이상 등)  → null (TTS fallback) */
-export function countVoiceFile(total, allVerified) {
-  if (allVerified === true) return 'cnt-done.mp3';
+   - v(이미 검수된 수) > 0 && remain(남은 수) > 0 → 기존 검수가 유지된 추가 주문 건!
+       1<=remain<=20 → cnt-add-<remain>.mp3 ("추가 한 건" ~ "추가 스무 건")
+       remain > 20   → null (TTS fallback "추가 N건")
+   - 그 외 (v === 0 · 처음 찍는 묶음) → 1<=n<=20 → cnt-<n>.mp3 ("한 건" ~ "스무 건"), 그 이상은 null(TTS) */
+function countVoiceParts(total, verifiedCount) {
   const n = Number(total);
-  if (Number.isInteger(n) && n >= 1 && n <= COUNT_VOICE_MAX) return 'cnt-' + n + '.mp3';
+  const vNum = Number(verifiedCount);
+  const v = Number.isInteger(vNum) && vNum > 0 ? vNum : 0;
+  return { n, v, remain: Math.max(0, (Number.isFinite(n) ? Math.floor(n) : 0) - v) };
+}
+export function countVoiceFile(total, allVerified, verifiedCount) {
+  if (allVerified === true) return 'cnt-done.mp3';
+  const { n, v, remain } = countVoiceParts(total, verifiedCount);
+  if (!Number.isInteger(n) || n < 1) return null;
+  if (v > 0 && remain > 0) {
+    if (remain <= COUNT_VOICE_MAX) return 'cnt-add-' + remain + '.mp3';
+    return null;
+  }
+  if (n <= COUNT_VOICE_MAX) return 'cnt-' + n + '.mp3';
   return null;
 }
-export function countVoiceLabel(total, allVerified) {
+export function countVoiceLabel(total, allVerified, verifiedCount) {
   if (allVerified === true) return '이미 완료';
-  const n = Number(total);
-  if (Number.isInteger(n) && n > 0) return n + '건';
-  return '';
+  const { n, v, remain } = countVoiceParts(total, verifiedCount);
+  if (!Number.isInteger(n) || n < 1) return '';
+  if (v > 0 && remain > 0) return '추가 ' + remain + '건';
+  return n + '건';
 }
 export function countVoiceFiles() {
   const out = [];
   for (let i = 1; i <= COUNT_VOICE_MAX; i++) out.push('cnt-' + i + '.mp3');
+  for (let i = 1; i <= COUNT_VOICE_MAX; i++) out.push('cnt-add-' + i + '.mp3');
   out.push('cnt-done.mp3');
   return out;
 }
@@ -272,11 +290,11 @@ export function createSoundEngine(options = {}) {
     ttsActive = false;
     try { const sp = getSpeech(); if (sp && typeof sp.cancel === 'function') sp.cancel(); } catch (e) {}
   }
-  function speakCount(n, vol) {
+  function speakCount(n, vol, isAddon) {
     try {
       const sp = getSpeech();
       if (!sp || typeof sp.speak !== 'function') return false;
-      const u = makeUtterance(n + '건');
+      const u = makeUtterance((isAddon ? '추가 ' : '') + n + '건');
       if (!u) return false;
       u.lang = 'ko-KR';
       try { u.volume = Math.max(0, Math.min(1, vol)); } catch (e) {}
@@ -556,7 +574,7 @@ export function createSoundEngine(options = {}) {
     return Promise.all(list.map((u) => loadBuffer(u))).then((res) => res.filter(Boolean).length).catch(() => 0);
   }
 
-  /* v2.11.3: 건수 음성 MP3(cnt-1~20 · cnt-done)를 조용히 비동기로 미리 디코딩해 첫 스캔 지연을 줄인다. */
+  /* v2.11.3: 건수 음성 MP3(cnt-1~20 · cnt-add-1~20 · cnt-done)를 조용히 비동기로 미리 디코딩해 첫 스캔 지연을 줄인다. */
   function preloadCountVoices() {
     try {
       const ctx = getCtx();
@@ -566,18 +584,20 @@ export function createSoundEngine(options = {}) {
     } catch (e) { return Promise.resolve(0); }
   }
 
-  /* v2.11.3: 송장 스캔 건수 음성 재생.
+  /* v2.11.3/v2.11.4: 송장 스캔 건수 음성 재생.
      - muted · volume<=0 · prefs.countVoice===false → no-op
      - 오류음(errBusyUntil)이 울리는 동안은 오류 우선으로 무시
      - 진행 중인 ok/done/이전 count 음성만 정리하고 cnt-*.mp3 를 기존 AudioBuffer 캐시 경로로 재생
-     - 21건 이상은 TTS(ko-KR) fallback, 미지원 환경이면 조용히 false */
-  function startCountVoice(total, allVerified, force) {
+     - v(verifiedCount) > 0 && 남은 수 > 0 → "추가 N건"(cnt-add-N.mp3, 21건 이상은 TTS "추가 N건")
+     - 그 외 21건 이상은 TTS(ko-KR) fallback, 미지원 환경이면 조용히 false */
+  function startCountVoice(total, allVerified, verifiedCount, force) {
     try {
       if (prefs.muted || Number(prefs.volume) <= 0) return false;
       if (!force && (prefs.countVoice === false || Date.now() < errBusyUntil)) return false;
-      const file = countVoiceFile(total, allVerified);
-      const n = Number(total);
-      const useTts = !file && Number.isInteger(n) && n > COUNT_VOICE_MAX;
+      const file = countVoiceFile(total, allVerified, verifiedCount);
+      const { n, v, remain } = countVoiceParts(total, verifiedCount);
+      const isAddon = v > 0 && remain > 0;
+      const useTts = !file && Number.isInteger(n) && n > 0 && (isAddon ? remain > COUNT_VOICE_MAX : n > COUNT_VOICE_MAX);
       if (!file && !useTts) return false;
       stopSlot('ok'); stopSlot('done'); stopSlot('count');
       cancelSpeech();
@@ -587,18 +607,18 @@ export function createSoundEngine(options = {}) {
       }
       const vol = Math.max(0, Math.min(1, Number(prefs.volume) / 100));
       if (file) { scheduleFile('count', file, 0, vol); return true; }
-      return speakCount(n, vol);
+      return speakCount(isAddon ? remain : n, vol, isAddon);
     } catch (e) { return false; }
   }
-  function playCountVoice(total, allVerified) {
-    try { return startCountVoice(total, allVerified, false); } catch (e) { return false; }
+  function playCountVoice(total, allVerified, verifiedCount) {
+    try { return startCountVoice(total, allVerified, verifiedCount, false); } catch (e) { return false; }
   }
-  /* [미리 듣기: 세 건] — countVoice 토글 OFF 여도 들려준다(음소거·볼륨 0 은 기존 preview 와 같이 무음) */
-  function previewCountVoice(total, allVerified) {
+  /* [미리 듣기: 세 건] · [미리 듣기: 추가 한 건] — countVoice 토글 OFF 여도 들려준다(음소거·볼륨 0 은 기존 preview 와 같이 무음) */
+  function previewCountVoice(total, allVerified, verifiedCount) {
     try {
       if (prefs.muted || Number(prefs.volume) <= 0) return false;
       errBusyUntil = 0;
-      return startCountVoice(total, allVerified, true);
+      return startCountVoice(total, allVerified, verifiedCount, true);
     } catch (e) { return false; }
   }
 

@@ -243,8 +243,8 @@ assert.ok(themesJs.includes("b.classList.contains('pack-wait-badge')"), 'syncSid
 
 /* ---------- 6. index.html · config · docs ---------- */
 assert.ok(html.includes('data-theme-view="pack" data-perm="can_outbound">상품 포장<span class="fc-sb-badge" hidden></span></button>'), '사이드바 상품 포장 배지 슬롯');
-assert.ok(html.includes('assets/styles.css?v=20261229c') && html.includes('assets/themes.css?v=20261229c') && html.includes('assets/app.js?v=20261229c'), '캐시버스팅 20261229b');
-assert.ok(cfg.includes("version: '2.11.3'"), 'config version 2.11.2');
+assert.ok(html.includes('assets/styles.css?v=20261229d') && html.includes('assets/themes.css?v=20261229d') && html.includes('assets/app.js?v=20261229d'), '캐시버스팅 20261229b');
+assert.ok(cfg.includes("version: '2.11.4'"), 'config version 2.11.2');
 assert.ok(existsSync(new URL('../docs/V2_11_2_20261229.md', import.meta.url)), 'docs/V2_11_2_20261229.md 존재');
 const doc = read('../docs/V2_11_2_20261229.md');
 assert.ok(doc.includes('v2.11.2') && doc.includes('?v=20261229b') && doc.includes('countPackWaitingWithoutTracking'), 'v2.11.2 문서');

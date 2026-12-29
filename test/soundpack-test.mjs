@@ -250,8 +250,8 @@ assert.ok(html.includes('id="btnSoundTestOk"') && html.includes('id="btnSoundTes
 assert.ok(html.includes('선택한 소리 바로 테스트:'), '테스트 라벨');
 assert.ok(html.includes('설정은 이 PC 브라우저에 자동 저장돼요. 작업대마다 편한 소리로 고르실 수 있어요!'), '안내 문구');
 assert.ok(html.includes('id="btnPackSoundLink"') && html.includes('🔔 소리 바꾸기'), '[상품 포장] 소리 바꾸기 링크');
-assert.ok(html.includes('assets/app.js?v=20261229c') && html.includes('assets/styles.css?v=20261229c'), '캐시 버스팅 20261229c');
-assert.ok(cfg.includes("version: '2.11.3'"), 'config version 2.11.3');
+assert.ok(html.includes('assets/app.js?v=20261229d') && html.includes('assets/styles.css?v=20261229d'), '캐시 버스팅 20261229c');
+assert.ok(cfg.includes("version: '2.11.4'"), 'config version 2.11.3');
 assert.ok(guide.includes('🔔 스캔 알림 소리 설정'), 'guide.js 한 줄 반영');
 assert.ok(css.includes('.sound-grid') && css.includes('.sound-chip') && css.includes('.sound-card-flash') && css.includes('.pack-sound-row'), 'CSS 반영');
 assert.ok(!/https?:\/\//.test(soundpack), 'soundpack.js 외부 링크 없음');
@@ -274,12 +274,28 @@ assert.equal(countVoiceLabel(3, false), '3건');
 assert.equal(countVoiceLabel(25, false), '25건');
 assert.equal(countVoiceLabel(3, true), '이미 완료');
 assert.equal(countVoiceLabel(0, false), '');
-// 2) MP3 21개(cnt-1~20 · cnt-done) 존재 · 용량 · 시그니처
+// v2.11.4(DB 017): 기존 검수가 유지된 추가 주문 건 — 남은 추가분만 "추가 N건"
+assert.equal(countVoiceFile(11, false, 10), 'cnt-add-1.mp3', '10/11 완료 → 추가 1건');
+assert.equal(countVoiceFile(20, false, 19), 'cnt-add-1.mp3');
+assert.equal(countVoiceFile(21, false, 1), 'cnt-add-20.mp3', '추가 20건 상한');
+assert.equal(countVoiceFile(24, false, 2), null, '추가 22건 → TTS fallback(null)');
+assert.equal(countVoiceFile(25, false, 1), null, '추가 24건 → null');
+assert.equal(countVoiceFile(24, false, 22), 'cnt-add-2.mp3', '남은 2건이면 cnt-add-2');
+assert.equal(countVoiceFile(3, true, 2), 'cnt-done.mp3', 'all_verified 우선');
+assert.equal(countVoiceFile(3, false, 0), 'cnt-3.mp3', '검수 0건(처음 찍는 묶음) → 일반 건수');
+assert.equal(countVoiceFile(25, false, 0), null, '검수 0건 · 25건 → TTS');
+assert.equal(countVoiceLabel(11, false, 10), '추가 1건');
+assert.equal(countVoiceLabel(24, false, 2), '추가 22건');
+assert.equal(countVoiceLabel(3, false, 0), '3건');
+assert.equal(countVoiceLabel(3, true, 2), '이미 완료');
+// 2) MP3 41개(cnt-1~20 · cnt-add-1~20 · cnt-done) 존재 · 용량 · 시그니처
 const cntFiles = countVoiceFiles();
-assert.equal(cntFiles.length, 21, '건수 음성 MP3 21개');
+assert.equal(cntFiles.length, 41, '건수 음성 MP3 41개(일반 20 + 추가 20 + 완료 1)');
 assert.equal(cntFiles[0], 'cnt-1.mp3');
 assert.equal(cntFiles[19], 'cnt-20.mp3');
-assert.equal(cntFiles[20], 'cnt-done.mp3');
+assert.equal(cntFiles[20], 'cnt-add-1.mp3');
+assert.equal(cntFiles[39], 'cnt-add-20.mp3');
+assert.equal(cntFiles[40], 'cnt-done.mp3');
 let cntTotal = 0;
 for (const f of cntFiles) {
   const p = path.join(root, 'assets', 'sounds', f);
@@ -337,6 +353,19 @@ function fakeSpeech() {
   assert.deepEqual(ttsLog[0], ['cancel'], 'TTS 전 cancel()');
   assert.deepEqual(ttsLog[1], ['speak', '25건', 'ko-KR', 0.9], 'speechSynthesis.speak("25건") ko-KR · volume 0.9');
   assert.equal(eng.isCountingTts(), true, 'TTS 진행 중 표시');
+  // v2.11.4: 기존 검수 유지 추가 주문 건 — 남은 추가분만 "추가 N건"(MP3 · 21건 이상 TTS)
+  assert.equal(eng.playCountVoice(3, false, 0), true, '검수 0건 3건 → 일반 cnt-3');
+  assert.ok(played[played.length - 1].endsWith('/assets/sounds/cnt-3.mp3'));
+  assert.equal(eng.playCountVoice(11, false, 10), true, '10/11 완료 → 추가 1건 재생');
+  assert.ok(played[played.length - 1].endsWith('/assets/sounds/cnt-add-1.mp3'), 'cnt-add-1.mp3 URL: ' + played[played.length - 1]);
+  assert.equal(eng.playCountVoice(24, false, 22), true, '22/24 완료 → 추가 2건');
+  assert.ok(played[played.length - 1].endsWith('/assets/sounds/cnt-add-2.mp3'), 'cnt-add-2.mp3 URL');
+  const beforeAddTts = speech.log.length;
+  assert.equal(eng.playCountVoice(24, false, 2), true, '2/24 완료 → 추가 22건 TTS fallback');
+  const addTtsLog = speech.log.slice(beforeAddTts);
+  assert.deepEqual(addTtsLog[0], ['cancel'], '추가 TTS 전 cancel()');
+  assert.deepEqual(addTtsLog[1], ['speak', '추가 22건', 'ko-KR', 0.9], 'speechSynthesis.speak("추가 22건") ko-KR · volume 0.9');
+  assert.equal(eng.isCountingTts(), true, '추가 TTS 진행 중 표시 (아래 오류 우선 검사는 이 TTS 가 진행 중인 상태에서 이어진다)');
   // 0건 · 정수 아님 → 재생 안 함
   const playedN = played.length;
   assert.equal(eng.playCountVoice(0, false), false, '0건 무음');
@@ -372,6 +401,9 @@ function fakeSpeech() {
   assert.equal(speech3.log.filter((x) => x[0] === 'speak').length, 0);
   assert.equal(eng3.previewCountVoice(3, false), true, '미리듣기는 countVoice OFF 여도 재생');
   assert.ok(played3[played3.length - 1].endsWith('/assets/sounds/cnt-3.mp3'), '미리듣기 cnt-3.mp3');
+  // v2.11.4: [미리 듣기: 추가 한 건] — 미리듣기도 추가 건 음성을 들려준다
+  assert.equal(eng3.previewCountVoice(11, false, 10), true, '미리듣기 추가 1건');
+  assert.ok(played3[played3.length - 1].endsWith('/assets/sounds/cnt-add-1.mp3'), '미리듣기 cnt-add-1.mp3');
   eng3.stopAll();
   eng3.updatePrefs({ countVoice: true, muted: true });
   const n3 = played3.length;
@@ -394,19 +426,24 @@ function fakeSpeech() {
   assert.equal(await eng4.preloadCountVoices(), 0);
 }
 // 4) 앱 배선(정적)
-assert.ok(app.includes('function playCountVoice(total, allVerified)'), 'app playCountVoice 래퍼');
-assert.ok(app.includes('soundPack.playCountVoice(total, allVerified)'), '엔진 playCountVoice 호출');
+assert.ok(app.includes('function playCountVoice(total, allVerified, verifiedCount)'), 'app playCountVoice 래퍼(v2.11.4 verifiedCount)');
+assert.ok(app.includes('soundPack.playCountVoice(total, allVerified, verifiedCount)'), '엔진 playCountVoice 호출');
 assert.ok(app.includes('soundPack.preloadCountVoices()'), '건수 음성 프리로드');
 assert.ok(app.includes('function startVerify(trackingRaw, opts)'), 'startVerify opts');
-assert.ok(app.includes('playCountVoice(total, true)') && app.includes('playCountVoice(total, false)'), 'startVerify 건수 음성 호출');
+assert.ok(app.includes('playCountVoice(total, true, verified)') && app.includes('playCountVoice(total, false, verified)'), 'startVerify 건수 음성 호출(verified 전달)');
+assert.ok(app.includes('const verified = Math.max(0, Number(res.verified != null ? res.verified :'), 'startVerify verified 계산(res.verified · orders.verified_at)');
 assert.ok(app.includes('if (!counted) playOk();'), '건수 음성 재생 시 playOk 생략');
 assert.ok(app.includes("await startVerify(ship.tracking_no, { countVoice: false });"), '주문서 바코드 스캔 → 건수 음성 생략');
 assert.ok(app.includes("$('#soundCountVoice').addEventListener('change'") && app.includes('soundPack.updatePrefs({ countVoice: !!e.target.checked })'), '토글 저장 바인딩');
 assert.ok(app.includes("$('#btnCountVoicePreview').addEventListener('click'") && app.includes('soundPack.previewCountVoice(3, false)'), '미리듣기 버튼 바인딩');
+assert.ok(app.includes("$('#btnCountAddVoicePreview').addEventListener('click'") && app.includes('soundPack.previewCountVoice(11, false, 10)'), '추가 한 건 미리듣기 버튼 바인딩');
 assert.ok(app.includes('if (countVoice) countVoice.checked = prefs.countVoice !== false;'), 'renderSoundSettings 토글 상태');
-assert.ok(html.includes('id="soundCountVoice"') && html.includes('id="btnCountVoicePreview"'), 'index.html 건수 음성 토글·버튼');
+assert.ok(html.includes('id="soundCountVoice"') && html.includes('id="btnCountVoicePreview"') && html.includes('id="btnCountAddVoicePreview"'), 'index.html 건수 음성 토글·버튼');
 assert.ok(html.includes('미리 듣기: 세 건'), '미리 듣기 버튼 라벨');
+assert.ok(html.includes('미리 듣기: 추가 한 건'), '미리 듣기 추가 한 건 버튼 라벨');
 assert.ok(html.includes('송장 스캔 건수 음성 안내'), '건수 음성 라벨');
+assert.ok(app.includes('신상품 가져오기') && html.includes('id="btnCatalogSync"') && app.includes("/wms/catalog/sync"), '신상품 가져오기 버튼·API');
 assert.ok(fs.existsSync(path.join(root, 'docs', 'V2_11_3_20261229.md')), 'docs/V2_11_3_20261229.md 존재');
+assert.ok(fs.existsSync(path.join(root, 'docs', 'V2_11_4_20261229.md')), 'docs/V2_11_4_20261229.md 존재');
 
 console.log('soundpack-test OK — MP3 ' + files.length + '개 / ' + Math.round(total / 1024) + 'KB · 건수 음성 ' + cntFiles.length + '개 / ' + Math.round(cntTotal / 1024) + 'KB');

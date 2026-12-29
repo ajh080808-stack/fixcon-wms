@@ -24,8 +24,8 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" />
-<link rel="stylesheet" href="assets/styles.css?v=20261229c" />
-<link rel="stylesheet" href="assets/themes.css?v=20261229c" />
+<link rel="stylesheet" href="assets/styles.css?v=20261229d" />
+<link rel="stylesheet" href="assets/themes.css?v=20261229d" />
 </head>
 <body class="auth-locked">
 
@@ -335,6 +335,8 @@
         <label class="sf-check"><input type="checkbox" id="stockOnlyStock" /> 재고 있음만</label>
         <button class="btn ghost small" id="btnStockReset" type="button">초기화</button>
         <button class="btn small" id="btnStockLabelPick" type="button" title="지금 선택한 대/중/소/세분류와 검색어를 그대로 [입고·라벨] → [라벨 인쇄 · 초기 전환]의 재고 일괄 라벨 발급 화면으로 넘겨 줍니다">현재 분류 라벨 뽑기</button>
+        <!-- v2.11.4: 재고 탭 [신상품 가져오기] — 카페24에 방금 올린 신상품·신규 옵션을 기다리지 않고 지금 바로 가져옴 -->
+        <button class="btn small" id="btnCatalogSync" type="button" title="10분마다 자동 확인됩니다. 카페24에 방금 올린 신상품을 바로 가져옵니다.">신상품 가져오기</button>
         <button class="btn small primary" id="btnStockExcel" type="button" title="지금 적용된 필터(분류·부품군·전환 상태·검색어)에 맞는 재고를 픽스콘_재고_YYYY-MM-DD.xlsx 로 내려받습니다. 필터가 없으면 전체 재고">재고 엑셀 받기</button>
       </div>
     </div>
@@ -739,11 +741,12 @@
         <button class="btn small sound-test-btn done" id="btnSoundTestDone" type="button">✅ 완료</button>
         <button class="btn small sound-test-btn err" id="btnSoundTestErr" type="button">🔴 오류</button>
       </div>
-      <!-- v2.11.3: 송장 스캔 시 주문서 건수 음성 안내(기본 켜짐 · "한 건"~"스무 건" · "이미 완료" · 21건 이상 자동 TTS) -->
+      <!-- v2.11.3 → v2.11.4: 송장 스캔 시 주문서 건수 음성 안내(기본 켜짐 · "한 건"~"스무 건" · 기존 검수 유지 추가 주문은 "추가 한 건"~"추가 스무 건" · "이미 완료" · 21건 이상 자동 TTS) -->
       <div class="sound-test-row" id="countVoiceRow">
         <label class="sound-mute" for="soundCountVoice"><input type="checkbox" id="soundCountVoice" checked /> <span>🔊 송장 스캔 건수 음성 안내</span></label>
-        <span class="dim small sound-test-label">송장을 찍으면 "세 건"처럼 주문서가 몇 장인지 알려 줘요 (21건 이상은 자동 음성)</span>
+        <span class="dim small sound-test-label">송장을 찍으면 "세 건"처럼 주문서가 몇 장인지, 추가 주문이 합쳐지면 "추가 한 건"처럼 남은 추가분만 알려 줘요 (21건 이상은 자동 음성)</span>
         <button class="btn small sound-test-btn ok" id="btnCountVoicePreview" type="button">▶ 미리 듣기: 세 건</button>
+        <button class="btn small sound-test-btn ok" id="btnCountAddVoicePreview" type="button">▶ 미리 듣기: 추가 한 건</button>
       </div>
       <div id="soundOptionSections"></div>
       <div class="dim small sound-note">설정은 이 PC 브라우저에 자동 저장돼요. 작업대마다 편한 소리로 고르실 수 있어요! (실제 스캔 소리는 위 [효과음] 스위치가 켜져 있어야 납니다)</div>
@@ -817,6 +820,6 @@
 <script src="assets/vendor/jsbarcode.min.js"></script>
 <script src="assets/vendor/xlsx.full.min.js"></script>
 <script src="assets/config.js"></script>
-<script type="module" src="assets/app.js?v=20261229c"></script>
+<script type="module" src="assets/app.js?v=20261229d"></script>
 </body>
 </html>

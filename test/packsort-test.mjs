@@ -254,17 +254,17 @@ assert.ok(app.includes('v2.10.4: DB 013 이 자동 복귀시킨 묶음'), 'loadP
 assert.ok(!app.includes('합쳐진 묶음만 맨 위'), 'old Tier 0 comment removed');
 assert.ok(app.includes("const PACK_FILTERS = [['all', '전체'], ['single', '단건'], ['grouped', '짝짓기 묶음'], ['verified', '검수·포장 완료']];"), 'PACK_FILTERS unchanged');
 assert.ok(html.includes('id="packSortNote"') && html.includes('정렬: 발송 대기 복귀 건 맨 위 / 나머지 첫 주문 피킹 순 고정'), 'index.html sort note updated (v2.10.4)');
-assert.ok(cfg.includes("version: '2.11.3'"), 'config version 2.10.7');
-assert.ok(html.includes('assets/app.js?v=20261229c') && html.includes('assets/styles.css?v=20261229c'), 'cache busting 20261224l');
+assert.ok(cfg.includes("version: '2.11.4'"), 'config version 2.10.7');
+assert.ok(html.includes('assets/app.js?v=20261229d') && html.includes('assets/styles.css?v=20261229d'), 'cache busting 20261224l');
 
 // v2.10.4 연결: loadPack 토스트 · renderPack 복귀 배지 · styles
 assert.ok(app.includes('fc_auto_pair_scan'), 'loadPack calls fc_auto_pair_scan');
 assert.ok(app.includes('const scanReopened = Math.max(0, Number(pairRes && pairRes.reopened) || 0);'), 'loadPack reads scanResult.reopened');
 assert.ok(app.includes("s.shipment_id + ':' + s.reopened_at"), 'reopened toast dedupe key = shipment_id:reopened_at');
 assert.ok(app.includes('state.pack.reopenedBaseline'), 'first load baseline (no toast for pre-existing reopened cards)');
-assert.ok(app.includes('건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 재검수 필요)'), 'reopened toast text');
+assert.ok(app.includes('건이 추가 주문과 합쳐져 맨 위로 복귀했어요 (송장 유지 · 기존 검수 유지 · 추가분만 스캔)'), 'reopened toast text');
 assert.ok(app.includes('data-auto-reopened-banner="1"'), 'reopened card banner attr');
-assert.ok(app.includes('🔄 발송 대기에서 복귀 · 추가 주문 합쳐짐 (송장 유지 · 재검수 필요)'), 'reopened card badge text');
+assert.ok(app.includes('🔄 발송 대기에서 복귀 · 추가 주문 합쳐짐 (송장 유지 · 기존 검수 유지 · 추가분만 스캔)'), 'reopened card badge text');
 assert.ok(app.includes(' auto-reopened'), 'reopened card css class');
 assert.ok(app.includes("fetchIn('fc_shipments', '*', 'shipment_id', shipIds"), 'loadPack loads fc_shipments with * (reopened_at · reopened_reason included)');
 assert.ok(styles.includes('.ready-group.auto-reopened') && styles.includes('.auto-reopened-banner'), 'styles.css v2.10.4 highlight');
