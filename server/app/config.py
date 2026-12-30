@@ -135,6 +135,15 @@ class Settings:
     fc_price_sync_interval_sec: int = 86400
     fc_price_sync_initial_delay_sec: int = 900
 
+    # v0.8.2: 카페24 본점 신상품·신규 옵션 동기화(읽기 전용 GET → fc_items/fc_item_stock insert-only)
+    # v0.8.6(2026-12-31): 수동 전용 — [신상품·재고 가져오기] 버튼(POST /wms/catalog/sync)을 누를 때만 돈다.
+    #   fc_catalog_sync_enabled: 수동 API 포함 기능 사용 여부(워커 인스턴스 생성)
+    #   fc_catalog_sync_auto_enabled: 백그라운드 자동 주기(기본 OFF · 켤 때만 FC_CATALOG_SYNC_INTERVAL_SEC 마다)
+    fc_catalog_sync_enabled: bool = True
+    fc_catalog_sync_auto_enabled: bool = False
+    fc_catalog_sync_interval_sec: int = 600
+    fc_catalog_sync_initial_delay_sec: int = 30
+
     # 합포장·마감시각 (v1 호환 값 · v2 는 자동 합포장을 쓰지 않는다)
     fc_merge_auto: bool = False
     fc_cutoff_hour: int = 19
@@ -222,6 +231,10 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         fc_active_recheck_stale_sec=_env_int("FC_ACTIVE_RECHECK_STALE_SEC", 300),
         fc_price_sync_interval_sec=_env_int("FC_PRICE_SYNC_INTERVAL_SEC", 86400),
         fc_price_sync_initial_delay_sec=_env_int("FC_PRICE_SYNC_INITIAL_DELAY_SEC", 900),
+        fc_catalog_sync_enabled=_env_bool("FC_CATALOG_SYNC_ENABLED", True),
+        fc_catalog_sync_auto_enabled=_env_bool("FC_CATALOG_SYNC_AUTO_ENABLED", False),
+        fc_catalog_sync_interval_sec=_env_int("FC_CATALOG_SYNC_INTERVAL_SEC", 600),
+        fc_catalog_sync_initial_delay_sec=_env_int("FC_CATALOG_SYNC_INITIAL_DELAY_SEC", 30),
         fc_merge_auto=_env_bool("FC_MERGE_AUTO", False),
         fc_cutoff_hour=_env_int("FC_CUTOFF_HOUR", 19),
         cafe24=cafe24,

@@ -290,6 +290,7 @@ const state = {
   done: { orders: [], items: [], links: [], shipments: new Map(), filter: 'all', range: '7d', search: '', packedCount: 0, cancels: [], cycle: null },
   stock: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', part: '', migration: '', onlyStock: false },
   stockDetail: false,   // v2.11.5: [바코드 상세 보기] 토글(localStorage fc_wms_stock_detail_v1, 기본 꺼짐)
+  catalogStatus: null,  // v2.11.6: GET /wms/catalog/status 마지막 확인(서버 메모리 · DB 조회 없음 · 수동 전용)
   in: { selectedSku: '', page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '' },
   labels: { unprinted: [], qty: {}, batches: [], page: 1, convFilter: 'todo', convSearch: '', printSearch: '' },
   bulk: { page: 1, search: '', cat1: '', cat2: '', cat3: '', cat4: '', prefix: '', onlyUnlabeled: true, selected: new Set(), qty: {}, issuing: false, queue: null, splitQty: BULK_SPLIT_DEFAULT, queueRows: {} },
@@ -3172,9 +3173,10 @@ async function printOrderSheet(orderId) {
 /* =====================================================================
    4. 재고
    ===================================================================== */
-/* v2.11.5: 재고 화면 단순화 — 기본은 【품목 · 재고(카페24) · 바코드 전환】 3칸 + 요약 4개(품목·총 재고·품절·마지막 동기화)만 크게.
+/* v2.11.5: 재고 화면 단순화 — 기본은 【품목 · 재고(카페24) · 바코드 전환】 3칸 + 요약 4개(품목·총 재고·품절·마지막 확인)만 크게.
    [바코드 상세 보기] 토글(localStorage fc_wms_stock_detail_v1, 기본 false)을 켜면 종전 바코드 내부 숫자 10칸을 그대로 보여 준다.
-   cafe24_qty · cafe24_qty_synced_at 은 v_fc_item_stock 끝에 붙은 읽기 전용 스냅샷(DB 018 · fixcon-sync 0.8.5 catalog-sync 가 카페24 GET 로만 갱신). */
+   cafe24_qty · cafe24_qty_synced_at 은 v_fc_item_stock 끝에 붙은 읽기 전용 스냅샷(DB 018 · fixcon-sync 0.8.5/0.8.6 가 카페24 GET 로만 갱신 · 값이 바뀐 품목만).
+   v2.11.6(0.8.6): 동기화는 수동 전용 — [신상품·재고 가져오기] 버튼을 누를 때만 카페24를 확인한다(10분 자동 주기 없음). */
 const STOCK_DETAIL_KEY = 'fc_wms_stock_detail_v1';
 function loadStockDetailPref() { try { return localStorage.getItem(STOCK_DETAIL_KEY) === '1'; } catch (e) { return false; } }
 function saveStockDetailPref(on) { try { localStorage.setItem(STOCK_DETAIL_KEY, on ? '1' : '0'); } catch (e) {} }
@@ -3195,6 +3197,8 @@ async function loadStock() {
   ensureStockAuditPanel();
   renderStock();
   loadAuditPending();
+  // v2.11.6: 마지막 확인 시각은 서버 메모리 상태(GET /wms/catalog/status · DB 조회 없음)에서 읽는다 — 실패해도 화면은 그대로
+  loadCatalogStatus().then((st) => { if (st && state.view === 'stock') renderStock(); }).catch(() => {});
 }
 function ensureStockAuditPanel() {
   if ($('#stockAuditPending')) return;
@@ -3239,7 +3243,16 @@ function downloadStockExcel() {
 }
 /* v2.11.4: [신상품 가져오기] → v2.11.5 [신상품·재고 가져오기] — fixcon-sync POST /wms/catalog/sync 로
    카페24 신상품·신규 옵션과 실제 재고 수량(fc_items.cafe24_qty 스냅샷)을 지금 바로 가져온다.
-   서버는 카페24 GET 읽기 전용 + fc_items insert-only(기존 행은 cafe24_qty·cafe24_qty_synced_at 스냅샷만 갱신). 10분마다 자동 확인은 그대로 돕니다. */
+   서버는 카페24 GET 읽기 전용 + fc_items insert-only(기존 행은 cafe24_qty·cafe24_qty_synced_at 스냅샷만 갱신).
+   v2.11.6(0.8.6): 수동 전용 — 자동 주기는 OFF 라서 이 버튼을 누를 때만 확인한다. 값이 바뀐 품목만 서버가 UPDATE 한다. */
+/* v2.11.6: 마지막 확인 시각 — 서버 메모리 상태(DB 조회 없음 · 권한은 활성 계정이면 충분)에서 읽는다. */
+async function loadCatalogStatus() {
+  try {
+    const res = await api('/wms/catalog/status', { method: 'GET' });
+    if (res && res.ok) { state.catalogStatus = res; return res; }
+  } catch (e) { /* 상태 조회 실패는 재고 화면을 막지 않는다 */ }
+  return null;
+}
 async function syncCatalogNow() {
   const btn = $('#btnCatalogSync');
   if (btn && btn.disabled) return;
@@ -3255,6 +3268,10 @@ async function syncCatalogNow() {
       toast('신상품 확인 실패 — ' + ((res && res.error) || '잠시 후 다시 시도해 주세요'), 'err', 4600);
       return;
     }
+    // v2.11.6: 방금 확인한 시각(ran_at)을 서버 last_run 으로 반영 — 상세/요약의 '마지막 확인' 이 바로 바뀐다
+    if (res && res.ok && res.ran_at) {
+      state.catalogStatus = Object.assign({}, state.catalogStatus || {}, { ok: true, running: false, auto_enabled: false, manual_only: true, last_run: res.ran_at });
+    }
     const added = Math.max(0, Number(res && res.added) || 0);
     const changed = Math.max(0, Number(res && res.qty_changed) || 0);
     const checked = Math.max(0, Number((res && (res.existing != null ? res.existing : res.variants)) || 0));
@@ -3268,6 +3285,7 @@ async function syncCatalogNow() {
       await loadStock();
     } else {
       toast('모두 최신이에요! (전체 ' + checked + '개 확인)', 'ok', 3400);
+      renderStock();  // v2.11.6: 값은 그대로라도 '마지막 확인' 시각은 갱신해서 보여 준다
     }
   } catch (err) {
     toast((err && err.message) || '신상품을 가져오지 못했습니다', 'err', 4200);
@@ -3295,14 +3313,19 @@ function renderStock() {
       stats.innerHTML = cell('품목', rows.length) + cell('총 실물', sum.physical) + cell('가용', sum.available) + cell('예약', sum.reserved) +
         cell('박스 작업중', sum.boxed) + cell('창고재고', sum.inStock) + cell('미부착', sum.unlabeled) + cell('폐기', sum.discarded);
     } else {
-      // 기본(단순) — 품목 · 총 재고(카페24 기준) · 품절 · 마지막 동기화 4개만 크게
+      // 기본(단순) — 품목 · 총 재고(카페24 기준) · 품절 · 마지막 확인 4개만 크게
+      // v2.11.6: '마지막 확인' = 서버 last_run(버튼을 눌러 확인한 시각), 없으면 값이 마지막으로 바뀐 시각(cafe24_qty_synced_at 최신)
       stats.classList.add('is-simple');
-      const synced = sum.syncedAt ? kstDateTime(sum.syncedAt) : '—';
+      const lastCheck = (state.catalogStatus && state.catalogStatus.last_run) || sum.syncedAt;
+      const synced = lastCheck ? kstDateTime(lastCheck) : '—';
+      const syncedTip = '마지막 확인 ' + (lastCheck ? kstDateTimeFull(lastCheck) : '아직 없음')
+        + ' · 재고 값이 바뀐 마지막 시각 ' + (sum.syncedAt ? kstDateTimeFull(sum.syncedAt) : '아직 없음')
+        + ' · [신상품·재고 가져오기] 버튼을 누를 때만 카페24를 확인합니다';
       stats.innerHTML =
         '<div class="stat"><b>' + fmtNum(rows.length) + '</b><span>품목</span></div>' +
         '<div class="stat stat-cafe24"><b>' + fmtNum(sum.cafe24) + '</b><span>총 재고 (카페24 기준)</span></div>' +
         '<div class="stat' + (sum.soldout ? ' warn' : '') + '"><b>' + fmtNum(sum.soldout) + '</b><span>품절</span></div>' +
-        '<div class="stat stat-synced" title="' + esc(sum.syncedAt ? kstDateTimeFull(sum.syncedAt) : '아직 카페24 재고를 가져온 적이 없어요') + '"><b>' + esc(synced) + '</b><span>마지막 동기화</span></div>';
+        '<div class="stat stat-synced" title="' + esc(syncedTip) + '"><b>' + esc(synced) + '</b><span>마지막 확인</span></div>';
     }
   }
   const pageSize = 80;
@@ -3366,7 +3389,7 @@ async function openStockDetail(sku) {
     '<div class="sd-cafe24">' +
       '<div class="sd-cafe24-label">카페24 재고</div>' +
       '<div class="sd-cafe24-qty">' + c24Html + '</div>' +
-      '<div class="sd-cafe24-when dim small">마지막 확인 ' + (s.cafe24_qty_synced_at ? esc(kstDateTimeFull(s.cafe24_qty_synced_at)) : '아직 없음') + ' · 10분마다 자동 확인</div>' +
+      '<div class="sd-cafe24-when dim small">마지막 변경 ' + (s.cafe24_qty_synced_at ? esc(kstDateTimeFull(s.cafe24_qty_synced_at)) : '아직 없음') + ' · 수동 확인 (버튼 클릭 시 갱신)</div>' +
     '</div>' +
     '<div style="display:flex;gap:12px;align-items:flex-start">' + thumbHtml(sku, 'lg') +
       '<div class="kv" style="flex:1">' +

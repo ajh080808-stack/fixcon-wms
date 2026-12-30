@@ -6,6 +6,7 @@ CORS: main.py CORSMiddleware 가 WMS_ALLOWED_ORIGINS 만 허용.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -299,6 +300,84 @@ async def wms_returns_sync(request: Request) -> JSONResponse:
     except Exception as exc:
         log.exception("returns sync failed")
         return _error("db_failed", f"반품 동기화 실패: {exc}", 502)
+
+
+# v0.8.4: [재고] 탭 [신상품 가져오기] — 카페24 본점 신상품·신규 옵션을 기다리지 않고 지금 바로 동기화한다.
+#   v0.8.5: 같은 실행에서 카페24 variant.quantity → fc_items.cafe24_qty 스냅샷도 함께 갱신(qty_synced · qty_changed 응답).
+#   v0.8.6: 수동 전용(자동 주기 기본 OFF) — 이 버튼을 누를 때만 돈다. 값이 바뀐 품목만 UPDATE(qty_unchanged 추가).
+#   · POST /wms/orders/refresh · POST /wms/returns/sync 와 같은 인증(can_outbound) · 워커 없으면 503.
+#   · app.state.catalog_sync_lock(asyncio.Lock)으로 중복 동시 실행을 막는다 — 이미 돌고 있으면
+#     {"ok": true, "already_running": true, ...} 를 즉시 돌려준다(새 작업을 시작하지 않음).
+#   · 실제 작업은 catalog_sync.run_once() 그대로 — 카페24 GET 읽기 전용 + fc_items insert-only(0.8.2 와 동일),
+#     기존 fc_items 는 cafe24_qty · cafe24_qty_synced_at 스냅샷 두 컬럼만 갱신(fc_item_stock 무변경).
+@router.post("/wms/catalog/sync")
+async def wms_catalog_sync(request: Request) -> JSONResponse:
+    auth = await require_perm(request, "can_outbound")
+    if isinstance(auth, JSONResponse):
+        return auth
+    st = request.app.state
+    worker = _service(request, "catalog_sync")
+    if worker is None:
+        return _error("disabled", "신상품 동기화 워커가 없습니다")
+    lock = getattr(st, "catalog_sync_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        st.catalog_sync_lock = lock
+    # 이벤트 루프 안에서 locked() 확인 → acquire() 까지 await 가 끼지 않아 원자적이다(한 번에 한 요청만).
+    if lock.locked():
+        return JSONResponse({"ok": True, "already_running": True,
+                             "message": "이미 신상품 동기화가 진행 중입니다."})
+    await lock.acquire()
+    try:
+        summary = await worker.run_once()
+    except Exception as exc:  # run_once 는 예외를 summary 로 돌려주지만, 방어적으로 한 번 더
+        log.exception("catalog sync failed")
+        return _error("db_failed", f"신상품 동기화 실패: {exc}", 502)
+    finally:
+        lock.release()
+    summary = summary or {}
+    ran_at = datetime.now(timezone.utc).isoformat()
+    body = {
+        "ok": bool(summary.get("ok")),
+        "already_running": False,
+        "added": int(summary.get("added") or 0),
+        "added_skus": list(summary.get("added_skus") or []),
+        "categories_added": int(summary.get("categories_added") or 0),
+        "products": int(summary.get("products") or 0),
+        "variants": int(summary.get("variants") or 0),
+        "existing": int(summary.get("existing") or 0),
+        "qty_synced": int(summary.get("qty_synced") or 0),
+        "qty_changed": int(summary.get("qty_changed") or 0),
+        "qty_unchanged": int(summary.get("qty_unchanged") or 0),
+        "ran_at": ran_at,
+    }
+    if summary.get("error"):
+        body["error"] = str(summary.get("error"))
+    return JSONResponse(body)
+
+
+@router.get("/wms/catalog/status")
+async def wms_catalog_status(request: Request) -> JSONResponse:
+    """신상품 동기화 상태(마지막 실행 시각 · 요약 · 진행 중 여부) — 읽기 전용."""
+    auth = await require_perm(request, "")
+    if isinstance(auth, JSONResponse):
+        return auth
+    st = request.app.state
+    worker = _service(request, "catalog_sync")
+    if worker is None:
+        return _error("disabled", "신상품 동기화 워커가 없습니다")
+    lock = getattr(st, "catalog_sync_lock", None)
+    last_run = getattr(worker, "last_run", None)
+    # v0.8.6: 수동 전용 — 자동 주기는 기본 OFF(FC_CATALOG_SYNC_AUTO_ENABLED=true 일 때만).
+    auto_enabled = bool(getattr(st.settings, "fc_catalog_sync_auto_enabled", False)) if getattr(st, "settings", None) is not None else False
+    return JSONResponse({
+        "ok": True,
+        "running": bool(lock is not None and lock.locked()),
+        "auto_enabled": auto_enabled,
+        "manual_only": not auto_enabled,
+        "last_run": last_run.isoformat() if last_run else None,
+        "last_summary": dict(getattr(worker, "last_summary", None) or {}),
+    })
 
 
 @router.post("/wms/box/reconcile")

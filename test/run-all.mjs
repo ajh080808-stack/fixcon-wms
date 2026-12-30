@@ -27,4 +27,5 @@ import './soundpack-test.mjs';
 import './themes-test.mjs';
 import './packwait-test.mjs';
 import './v2115-test.mjs';
+import './v2116-test.mjs';
 console.log('ALL NODE TESTS PASSED');

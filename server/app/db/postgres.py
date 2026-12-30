@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import asyncpg
@@ -17,6 +18,17 @@ from ..models import LogEntry, Platform, TokenRecord
 
 def jsonable(value: Any) -> Any:
     return json.dumps(value if value is not None else {}, ensure_ascii=False, default=str)
+
+
+def _numeric(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
 
 
 def _decode_json(value: Any) -> Any:
@@ -250,7 +262,12 @@ class PgRepository:
 
     # ------------------------------------------------------------ 가격 동기화(카페24 읽기 전용 → DB)
     async def apply_item_prices(self, rows: list[dict[str, Any]]) -> int:
-        """fc_items.current_price·price_synced_at 일괄 반영(cafe24_variant_code 매칭)."""
+        """fc_items.current_price·price_synced_at 일괄 반영(cafe24_variant_code 매칭).
+
+        0.8.6(Disk IO): 값이 실제로 달라진 행만 UPDATE 한다 `and i.current_price is distinct from s.current_price`.
+        카페24 가격이 그대로인 품목은 쓰지 않는다 — 가격 변동 0건이면 UPDATE 튜플 0 · WAL 0
+        (이전에는 매일 fc_items 2,784행 전체를 다시 써서 price_synced_at·updated_at 만 바뀌는 UPDATE 를 만들었다).
+        """
         if not rows:
             return 0
         payload = json.dumps(rows, ensure_ascii=False, default=str)
@@ -266,6 +283,7 @@ class PgRepository:
                      updated_at = now()
                 from src s
                where i.cafe24_variant_code = s.cafe24_variant_code
+                 and i.current_price is distinct from s.current_price
               returning 1
             )
             select count(*)::int as updated from upd
@@ -301,6 +319,186 @@ class PgRepository:
             payload, order_id,
         )
         return int(row["updated"] or 0) if row else 0
+
+    # ------------------------------------------------------------ 신상품 자동 동기화(catalog-sync, insert-only)
+    async def catalog_variant_codes(self) -> set[str]:
+        """fc_items 에 이미 있는 cafe24_variant_code 전체 집합(읽기 전용)."""
+        rows = await self.pool.fetch("select cafe24_variant_code from public.fc_items")
+        return {str(r["cafe24_variant_code"]) for r in rows if r["cafe24_variant_code"]}
+
+    async def fc_categories_all(self) -> list[dict[str, Any]]:
+        """fc_categories 전체(읽기 전용) — 신규 품목 카테고리 매칭용."""
+        rows = await self.pool.fetch(
+            "select category_no, name, parent_no, depth, path, sort_order from public.fc_categories"
+        )
+        return [dict(r) for r in rows]
+
+    async def insert_catalog_items(
+        self, categories: list[dict[str, Any]], items: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """catalog-sync(0.8.2): 없는 카테고리·신규 품목만 INSERT — 기존 행은 UPDATE/DELETE 하지 않는다.
+
+        - fc_categories: ON CONFLICT (category_no) DO NOTHING
+        - fc_items: ON CONFLICT (cafe24_variant_code) DO NOTHING, sku 는 fc_item_sku_seq 로 FCV-XXXXXX 채번
+        - fc_item_stock: 신규 sku 만 INSERT (unlabeled_qty=qty, last_pushed_qty=qty, push_locked=true, version=1)
+        - 0.8.5: 신규 fc_items 에는 cafe24_qty(카페24 현재 재고) · cafe24_qty_synced_at 도 함께 세팅(못 읽으면 NULL)
+        - 한 트랜잭션 + advisory xact lock 으로 원자적(동시 실행돼도 중복 없음).
+        """
+        added: list[dict[str, Any]] = []
+        if not (categories or items):
+            return added
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("select pg_advisory_xact_lock(72820812)")
+                for c in categories or []:
+                    cno = str(c.get("category_no") or "").strip()
+                    if not cno:
+                        continue
+                    await conn.execute(
+                        """
+                        insert into public.fc_categories
+                            (category_no, name, parent_no, depth, path, sort_order, synced_at)
+                        values ($1, $2, $3, $4, $5, $6, now())
+                        on conflict (category_no) do nothing
+                        """,
+                        cno,
+                        str(c.get("name") or ""),
+                        (str(c["parent_no"]) if c.get("parent_no") not in (None, "") else None),
+                        int(c.get("depth") or 1),
+                        str(c.get("path") or ""),
+                        int(c.get("sort_order") or 0),
+                    )
+                for it in items or []:
+                    vc = str(it.get("cafe24_variant_code") or "").strip()
+                    if not vc:
+                        continue
+                    qty = max(0, int(it.get("quantity") or 0))
+                    image_url = str(it.get("image_url") or "").strip() or None
+                    price = _numeric(it.get("current_price"))
+                    row = await conn.fetchrow(
+                        """
+                        insert into public.fc_items (
+                          sku, cafe24_product_no, cafe24_variant_code, cafe24_product_code,
+                          product_name, option_name, display_name, category_no, category_path,
+                          model, part_group, use_inventory, display_flag, selling_flag,
+                          cafe24_qty_at_load, migration_status, active, meta,
+                          image_url, image_synced_at, current_price, price_synced_at,
+                          cafe24_qty, cafe24_qty_synced_at
+                        ) values (
+                          'FCV-' || lpad(nextval('public.fc_item_sku_seq')::text, 6, '0'),
+                          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                          'UNLABELED', true, $15::jsonb,
+                          $16, now(), $17::numeric, case when $17::numeric is not null then now() else null end,
+                          $18::integer, case when $18::integer is not null then now() else null end
+                        )
+                        on conflict (cafe24_variant_code) do nothing
+                        returning sku
+                        """,
+                        str(it.get("cafe24_product_no") or ""),
+                        vc,
+                        (str(it["cafe24_product_code"]) if it.get("cafe24_product_code") else None),
+                        str(it.get("product_name") or ""),
+                        str(it.get("option_name") or ""),
+                        str(it.get("display_name") or ""),
+                        (str(it["category_no"]) if it.get("category_no") else None),
+                        str(it.get("category_path") or ""),
+                        str(it.get("model") or ""),
+                        str(it.get("part_group") or ""),
+                        str(it.get("use_inventory") or "T"),
+                        str(it.get("display_flag") or "T"),
+                        str(it.get("selling_flag") or "T"),
+                        qty,
+                        json.dumps(it.get("meta") or {}, ensure_ascii=False, default=str),
+                        image_url,
+                        price,
+                        it.get("cafe24_qty"),
+                    )
+                    if row is None:
+                        continue
+                    sku = str(row["sku"])
+                    await conn.execute(
+                        """
+                        insert into public.fc_item_stock (
+                          sku, unlabeled_qty, in_stock_qty, boxed_qty, reserved_qty, discarded_qty,
+                          last_pushed_qty, push_locked, version, updated_at
+                        ) values ($1, $2, 0, 0, 0, 0, $2, true, 1, now())
+                        on conflict (sku) do nothing
+                        """,
+                        sku, qty,
+                    )
+                    added.append(
+                        {
+                            "sku": sku,
+                            "cafe24_variant_code": vc,
+                            "cafe24_product_no": str(it.get("cafe24_product_no") or ""),
+                            "product_name": str(it.get("product_name") or ""),
+                            "quantity": qty,
+                            "cafe24_qty": it.get("cafe24_qty"),
+                        }
+                    )
+        return added
+
+    async def update_cafe24_quantities(self, rows: list[tuple[str, int]] | list[dict[str, Any]]) -> dict[str, int]:
+        """catalog-sync(0.8.5 가드 0.8.6): 카페24 본점 variant.quantity → fc_items.cafe24_qty · cafe24_qty_synced_at 만 갱신.
+
+        0.8.6(Disk IO): 값이 실제로 달라진 행만 UPDATE 한다 `and i.cafe24_qty is distinct from s.cafe24_qty`.
+        변경 0건이면 UPDATE 튜플 · WAL · dead tuple 이 0 이다.
+        (0.8.5 는 매칭된 fc_items 2,784행 전체를 매번 덮어써 실행마다 ~3.4MB WAL 과 autovacuum 을 유발했다)
+
+        - rows: [(cafe24_variant_code, quantity), ...] (또는 같은 키의 dict)
+        - fc_items 의 스냅샷 두 컬럼만 바꾼다. updated_at · cafe24_qty_at_load · 다른 컬럼은 건드리지 않는다.
+        - fc_item_stock(바코드/시리얼/미부착/박스 버킷)은 절대 건드리지 않는다. UPDATE/DELETE 도 하지 않는다.
+        - 반환: {"synced": 카페24와 매칭되어 확인된 fc_items 수(checked),
+                 "changed": 값이 달라 실제로 UPDATE 된 품목 수,
+                 "unchanged": 매칭됐지만 값이 같아 UPDATE 를 생략한 품목 수}
+        """
+        if not rows:
+            return {"synced": 0, "changed": 0, "unchanged": 0}
+        payload_rows: list[dict[str, Any]] = []
+        for r in rows:
+            if isinstance(r, dict):
+                vc = str(r.get("cafe24_variant_code") or "").strip()
+                qty = r.get("cafe24_qty")
+            else:
+                vc = str(r[0] or "").strip()
+                qty = r[1]
+            if not vc or qty is None:
+                continue
+            payload_rows.append({"cafe24_variant_code": vc, "cafe24_qty": int(qty)})
+        if not payload_rows:
+            return {"synced": 0, "changed": 0, "unchanged": 0}
+        payload = json.dumps(payload_rows, ensure_ascii=False)
+        row = await self.pool.fetchrow(
+            """
+            with src as (
+              select x.cafe24_variant_code, x.cafe24_qty
+                from jsonb_to_recordset($1::jsonb) as x(cafe24_variant_code text, cafe24_qty integer)
+            ), matched as (
+              select i.cafe24_variant_code as vc
+                from public.fc_items i
+                join src s on s.cafe24_variant_code = i.cafe24_variant_code
+            ), upd as (
+              update public.fc_items i
+                 set cafe24_qty = s.cafe24_qty,
+                     cafe24_qty_synced_at = now()
+                from src s
+               where i.cafe24_variant_code = s.cafe24_variant_code
+                 and i.cafe24_qty is distinct from s.cafe24_qty
+              returning 1
+            )
+            select (select count(*) from matched)::int as synced,
+                   (select count(*) from upd)::int as changed,
+                   ((select count(*) from matched) - (select count(*) from upd))::int as unchanged
+            """,
+            payload,
+        )
+        if not row:
+            return {"synced": 0, "changed": 0, "unchanged": 0}
+        synced = int(row["synced"] or 0)
+        changed = int(row["changed"] or 0)
+        unchanged_raw = row["unchanged"]
+        unchanged = int(unchanged_raw) if unchanged_raw is not None else max(0, synced - changed)
+        return {"synced": synced, "changed": changed, "unchanged": unchanged}
 
     # ------------------------------------------------------------ RPC helpers
     async def rpc(self, fn: str, *args: Any) -> Any:

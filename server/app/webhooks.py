@@ -34,6 +34,7 @@ async def health(request: Request) -> JSONResponse:
     dispatch = getattr(st, "dispatch", None)
     auto_delivered = getattr(st, "cafe24_auto_delivered", None)
     price_sync = getattr(st, "price_sync", None)
+    catalog_sync = getattr(st, "catalog_sync", None)
     dispatch_queue: dict = {}
     try:
         row = await st.repo.pool.fetchrow(
@@ -112,6 +113,16 @@ async def health(request: Request) -> JSONResponse:
             "interval_sec": int(getattr(settings, "fc_price_sync_interval_sec", 86400)),
             "last_run": price_sync.last_run.isoformat() if price_sync is not None and price_sync.last_run else None,
             "last_summary": price_sync.last_summary if price_sync is not None else {},
+        },
+        "catalog_sync": {
+            # 0.8.6: 수동 전용 — enabled = 수동 API(POST /wms/catalog/sync) 사용 가능 여부(워커 인스턴스 존재),
+            #   auto_enabled = 백그라운드 자동 주기(기본 OFF), manual_only = 버튼 클릭 시에만 도는 상태.
+            "enabled": catalog_sync is not None,
+            "auto_enabled": bool(catalog_sync is not None and getattr(settings, "fc_catalog_sync_auto_enabled", False)),
+            "manual_only": not bool(catalog_sync is not None and getattr(settings, "fc_catalog_sync_auto_enabled", False)),
+            "interval_sec": int(getattr(settings, "fc_catalog_sync_interval_sec", 600)),
+            "last_run": catalog_sync.last_run.isoformat() if catalog_sync is not None and catalog_sync.last_run else None,
+            "last_summary": catalog_sync.last_summary if catalog_sync is not None else {},
         },
         "fc_merge_auto": settings.fc_merge_auto,
         "fc_cutoff_hour": settings.fc_cutoff_hour,

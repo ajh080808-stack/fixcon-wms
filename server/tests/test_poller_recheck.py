@@ -14,7 +14,7 @@ class RecheckRepo:
 
     async def fetch(self, sql, *args):
         self.fetches.append((sql, args))
-        if "stage in ('NEW','PICKING','PICKED','PACKED')" in sql:
+        if "stage in ('NEW','PICKING','PICKED','PACKED','READY_NO_TRACKING')" in sql:
             return [{"order_id": r} for r in self.rows]
         return []
 
@@ -151,3 +151,46 @@ async def test_active_recheck_skips_when_advisory_lock_held(settings):
     assert res["skipped"] is True and res["reason"] == "locked"
     assert client.gets == []
     assert repo.pool.released == 1
+
+
+# ---- 0.8.3: 무송장 대기(READY_NO_TRACKING) 재조회 ----
+async def test_active_recheck_query_includes_ready_no_tracking_stage(settings):
+    """재조회 대상 SQL 이 무송장 대기(READY_NO_TRACKING) 주문을 포함해야 한다."""
+    repo = RecheckRepo([])
+    poller = Cafe24Poller(FakeClient({}), FakeLedger(), repo, settings)
+    await poller.recheck_active(now=NOW, force=True, limit=50)
+    assert repo.fetches, "recheck 가 DB 조회를 실행해야 한다"
+    sql, _args = repo.fetches[0]
+    assert "o.stage in ('NEW','PICKING','PICKED','PACKED','READY_NO_TRACKING')" in sql
+    # 취소된 주문·발송처리 진행 중 묶음 제외 조건은 그대로 유지된다
+    assert "and not o.canceled" in sql
+    assert "s.status = 'DISPATCH_PENDING'" in sql
+    assert "i.status in ('PENDING','SENDING')" in sql
+
+
+async def test_active_recheck_ready_no_tracking_n30_ships_and_n20_stays(settings):
+    """무송장 대기 주문: 카페24 N30 → 발송 확정(CLOSED_SHIPPED), 아직 N20 이면 그대로(ACTIVE)·취소 C40 은 CANCELED."""
+    rows = ["RNT-N30", "RNT-N20", "RNT-C40"]
+    repo = RecheckRepo(rows)
+    orders = {
+        "RNT-N30": make_order_payload(order_id="RNT-N30", item_status="N30", carrier_code="0009", carrier_name="직접수령"),
+        "RNT-N20": make_order_payload(order_id="RNT-N20", item_status="N20", carrier_code="0009", carrier_name="직접수령"),
+        "RNT-C40": make_order_payload(order_id="RNT-C40", item_status="C40", canceled=2),
+    }
+    ledger = FakeLedger({"RNT-N30": "CLOSED_SHIPPED", "RNT-N20": "ACTIVE", "RNT-C40": "CANCELED"})
+    client = FakeClient(orders)
+    poller = Cafe24Poller(client, ledger, repo, settings)
+
+    summary = await poller.recheck_active(now=NOW, force=True, limit=50)
+    # 무송장 대기 3건 모두 개별 GET 으로 재조회됐다
+    assert summary["candidates"] == 3
+    assert summary["checked"] == 3
+    assert client.gets == ["RNT-N30", "RNT-N20", "RNT-C40"]
+    # N30 → 발송 확정 1건, N20 → 상태 유지 1건, C40 → 취소 1건
+    assert summary["closed_shipped"] == 1
+    assert summary["active"] == 1
+    assert summary["canceled"] == 1
+    assert summary["errors"] == 0
+    # N20 건은 applied 만 되고 닫힘 사유로 집계되지 않는다
+    assert ledger.calls[1][0] == "RNT-N20"
+    assert any(getattr(e, "action", "") == "CAFE24_RECHECK_CLOSE" for e in repo.logs)

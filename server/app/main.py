@@ -11,6 +11,9 @@
   cafe24-auto-delivered 30분(기본 OFF)  N30 → N40 자동 배송완료
   reconcile-daily    매일 03:30          시리얼 ↔ 카운터 ↔ 박스 바인딩 대조(읽기 전용)
   price-sync         매일 1회(기본 15분 뒤)  카페24 읽기 전용 가격 동기화(현재 판매가 + 주문 당시 가격 백필)
+  catalog-sync       수동 전용(기본 OFF · 0.8.6)  [신상품·재고 가져오기] 버튼 → POST /wms/catalog/sync 를 누를 때만
+                     카페24 신상품·신규 옵션 반영(fc_items insert-only) + 재고 수량 스냅샷(cafe24_qty) 갱신
+                     (FC_CATALOG_SYNC_AUTO_ENABLED=true 일 때만 10분 자동 주기 · 기본 false)
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .cafe24_delivered import Cafe24AutoDelivered
+from .catalog_sync import CatalogSyncWorker
 from .channels.cafe24 import Cafe24Auth, Cafe24Client
 from .config import Settings, load_settings
 from .db.postgres import PgRepository
@@ -41,7 +45,7 @@ from .wms_api import router as wms_router
 
 log = logging.getLogger("fixcon.main")
 
-VERSION = "0.8.1"
+VERSION = "0.8.6"
 
 
 def create_app(
@@ -93,6 +97,8 @@ def create_app(
     app.state.return_sync = None
     app.state.reconcile = None
     app.state.price_sync = None
+    app.state.catalog_sync = None
+    app.state.catalog_sync_lock = asyncio.Lock()  # v0.8.4: POST /wms/catalog/sync 중복 동시 실행 방지
     app.state.cafe24_auto_delivered = None
     app.state.cafe24_client = None
 
@@ -144,6 +150,12 @@ def create_app(
         app.state.reconcile = reconcile
         price_sync = PriceSyncWorker(cafe24_client, app.state.repo, settings, alerter=alerter) if cafe24_client else None
         app.state.price_sync = price_sync
+        catalog_sync = (
+            CatalogSyncWorker(cafe24_client, app.state.repo, settings, alerter=alerter)
+            if cafe24_client is not None and bool(getattr(settings, "fc_catalog_sync_enabled", True))
+            else None
+        )
+        app.state.catalog_sync = catalog_sync
         auto_delivered = (
             Cafe24AutoDelivered(cafe24_client, app.state.repo, settings, http=client, alerter=alerter)
             if cafe24_client is not None else None
@@ -176,6 +188,11 @@ def create_app(
             if price_sync is not None:
                 tasks.append(asyncio.create_task(price_sync.run(), name="price-sync"))
                 started.append("price-sync")
+            # v0.8.6(Disk IO): catalog-sync 는 수동 전용 — 워커 인스턴스는 POST /wms/catalog/sync · GET /wms/catalog/status
+            #   용으로 항상 만들어 두고(app.state.catalog_sync), 백그라운드 주기 task 는 auto_enabled=true 일 때만 돌린다.
+            if catalog_sync is not None and bool(getattr(settings, "fc_catalog_sync_auto_enabled", False)):
+                tasks.append(asyncio.create_task(catalog_sync.run(), name="catalog-sync"))
+                started.append("catalog-sync")
         app.state.tasks = tasks
         app.state.workers_started = started
         if not started:
@@ -197,7 +214,7 @@ def create_app(
                 if worker is not None and hasattr(worker, "stop"):
                     with contextlib.suppress(Exception):
                         await worker.stop()
-            for worker in (outbox_worker, dispatch_retry, return_sync, reconcile, price_sync):
+            for worker in (outbox_worker, dispatch_retry, return_sync, reconcile, price_sync, catalog_sync):
                 if worker is not None and hasattr(worker, "stop"):
                     with contextlib.suppress(Exception):
                         await worker.stop()

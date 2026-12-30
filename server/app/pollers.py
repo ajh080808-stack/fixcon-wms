@@ -4,9 +4,11 @@
 - 취소완료일(cancel_complete_date) 창: 최근 CAFE24_CANCEL_LOOKBACK_MIN(기본 24시간).
 - 웹훅(90023 주문접수 / 90025 입금상태 / 90026 취소 등)이 오면 해당 주문을 즉시 재조회한다.
 - v2 활성 주문 재조회(자동 마감): FC_ACTIVE_RECHECK_INTERVAL_SEC(기본 300초)마다, 활성 단계
-  (NEW/PICKING/PICKED/PACKED) 주문 중 cafe24_checked_at 이 오래된 순으로 최대
-  FC_ACTIVE_RECHECK_LIMIT(기본 20)건을 개별 GET 으로 재조회한다.
+  (NEW/PICKING/PICKED/PACKED)와 무송장 대기(READY_NO_TRACKING) 주문 중 cafe24_checked_at 이
+  오래된 순으로 최대 FC_ACTIVE_RECHECK_LIMIT(기본 20)건을 개별 GET 으로 재조회한다.
   카페24가 N30/N40/N50 이거나 취소/반품완료면 fc_apply_order_state 가 자동 마감한다.
+  (0.8.3: 방문 수령·퀵배송 등 무송장 포장 완료(READY_NO_TRACKING) 주문이 카페24에서 먼저
+   발송 처리된 뒤 WMS에 남아 회차 자동 마감을 막던 문제 수정 — 같은 경로로 자동 마감한다.)
   (초당 2회 제한 안에서 60초마다 최대 20건 → 0.33 rps 수준으로 여유)
 - 카페24 호출은 전부 GET(읽기)만 한다. 쓰기는 하지 않는다.
 """
@@ -177,7 +179,7 @@ class Cafe24Poller:
         force: bool = False,
         limit: int | None = None,
     ) -> dict[str, Any]:
-        """활성(NEW/PICKING/PICKED/PACKED) 주문의 카페24 최신 상태를 재조회해 자동 마감한다.
+        """활성(NEW/PICKING/PICKED/PACKED)·무송장 대기(READY_NO_TRACKING) 주문의 카페24 최신 상태를 재조회해 자동 마감한다.
 
         - force=False: FC_ACTIVE_RECHECK_INTERVAL_SEC 마다 1회만 실제 조회.
         - cafe24_checked_at 이 오래된 순으로 최대 limit 건(기본 FC_ACTIVE_RECHECK_LIMIT)만.
@@ -226,11 +228,15 @@ class Cafe24Poller:
     async def _recheck_active_run(self, *, now: datetime, limit: int | None) -> dict[str, Any]:
         stale_sec = max(30, int(getattr(self.settings, "fc_active_recheck_stale_sec", 300)))
         max_rows = max(1, int(limit if limit is not None else getattr(self.settings, "fc_active_recheck_limit", 20)))
+        # 0.8.3: READY_NO_TRACKING(무송장 포장 완료·발송 대기) 도 포함한다.
+        #   카페24에서 N30/N40/N50 이 되면 fc_apply_order_state 가 출고 확정·SHIPPED/CLOSED 로 마감하고
+        #   (연결된 무송장 묶음은 fc_recompute_shipment 가 VOIDED 정리, 취소면 fc_release_order 가 정리),
+        #   orders AFTER UPDATE 트리거가 fc_maybe_auto_close_cycle 로 회차 마감까지 이어 준다.
         rows = await self.repo.fetch(
             """
             select o.order_id
               from public.fc_orders o
-             where o.stage in ('NEW','PICKING','PICKED','PACKED')
+             where o.stage in ('NEW','PICKING','PICKED','PACKED','READY_NO_TRACKING')
                and not o.canceled
                and (o.cafe24_checked_at is null
                     or o.cafe24_checked_at < now() - make_interval(secs => $1))
