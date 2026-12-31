@@ -54,6 +54,8 @@ class Cafe24Settings:
     webhook_verification_code: str = ""
     poll_interval_sec: int = 20
     poll_lookback_min: int = 30
+    # 0.8.7: 입금일(pay_date) 창 — 주문일 창 밖에서 뒤늦게 입금된 주문을 20초 안에 반영한다. 0이면 비활성.
+    pay_lookback_min: int = 30
     cancel_lookback_min: int = 1440
     api_version: str = ""
     # 카페24 Admin API 는 Leaky Bucket(용량 40, 초당 2회 감소) + 10분 3,000회/600초 쿼터.
@@ -178,6 +180,7 @@ def load_settings(env_file: str | Path = ".env") -> Settings:
         webhook_verification_code=_env("CAFE24_WEBHOOK_VERIFICATION_CODE"),
         poll_interval_sec=_env_int("CAFE24_POLL_INTERVAL_SEC", 20),
         poll_lookback_min=_env_int("CAFE24_POLL_LOOKBACK_MIN", 30),
+        pay_lookback_min=_env_int("CAFE24_PAY_LOOKBACK_MIN", 30),
         cancel_lookback_min=_env_int("CAFE24_CANCEL_LOOKBACK_MIN", 1440),
         api_version=_env("CAFE24_API_VERSION", ""),
         max_rps=_env_float("CAFE24_MAX_RPS", 2.0),

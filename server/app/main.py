@@ -4,7 +4,9 @@
 기본값은 DRY_RUN=true · DISPATCH_DRY_RUN=true · FC_STOCK_PUSH_DRY_RUN=true. .env 에서만 바꾼다.
 
 워커(설계 7-3)
-  cafe24-poller      60초(첫 20초 뒤)   주문 수집(GET) → 예약·합포장 OPEN 박스·취소 해제
+  cafe24-poller      20초(첫 20초 뒤)   주문 수집(GET) → 예약·합포장 OPEN 박스·취소 해제
+                     (0.8.7: order_date 창 + pay_date 입금일 창 + cancel_complete_date 창 · 창 간 order_id 중복 제거
+                      · 직전 처리와 서명이 같은 주문은 자동 창 조회에서 건너뛴다)
   stock-outbox       2초(배치 10)       fc_stock_outbox → 가용 수량 PUT (기본 DRY_RUN)
   dispatch-batch     2분 재시도         막판 일괄 발송처리 잡 재개 (DRY_RUN 기본)
   return-sync        5분(첫 60초 뒤)    반품 클레임 → fc_return_queue
@@ -45,7 +47,7 @@ from .wms_api import router as wms_router
 
 log = logging.getLogger("fixcon.main")
 
-VERSION = "0.8.6"
+VERSION = "0.8.7"
 
 
 def create_app(

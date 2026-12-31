@@ -1,7 +1,14 @@
 """카페24 본점 주문 폴러 (60초 간격 · 웹훅 즉시 보정) — v2.
 
 - 주문일(order_date) 창: 최근 CAFE24_POLL_LOOKBACK_MIN(기본 30분) — 겹쳐 조회해 경계 유실을 막는다.
+- 입금일(pay_date) 창(0.8.7): 최근 CAFE24_PAY_LOOKBACK_MIN(기본 30분 · 0이면 비활성).
+  주문일 창 밖에서 뒤늦게 입금된 주문(예: 10:27 주문 → 11:19 입금)을 20초 안에 반영한다.
 - 취소완료일(cancel_complete_date) 창: 최근 CAFE24_CANCEL_LOOKBACK_MIN(기본 24시간).
+- 같은 틱 안에서 order_date · pay_date · cancel_complete_date 창에 중복으로 나온 order_id 는 1번만 반영한다(0.8.7).
+- 0.8.7: 자동 창 조회에서 직전에 성공 처리한 카페24 주문 서명(반영 필드 전체)과 완전히 같은 주문은
+  ingest 를 건너뛴다(메모리 서명 캐시 · 상한 2,000건 LRU). paid·상태·취소·품목 등 무엇이든 바뀌면 즉시 재반영.
+  수동 refresh_order · 웹훅 재조회 · recheck_active · 웹 [주문 새로고침](refresh_recent)은 캐시를 거치지 않고
+  항상 최신으로 반영한다(성공 시 서명만 갱신).
 - 웹훅(90023 주문접수 / 90025 입금상태 / 90026 취소 등)이 오면 해당 주문을 즉시 재조회한다.
 - v2 활성 주문 재조회(자동 마감): FC_ACTIVE_RECHECK_INTERVAL_SEC(기본 300초)마다, 활성 단계
   (NEW/PICKING/PICKED/PACKED)와 무송장 대기(READY_NO_TRACKING) 주문 중 cafe24_checked_at 이
@@ -15,16 +22,38 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .ledger import Ledger
 from .models import LogEntry
+from .parsers import parse_cafe24_order
 
 log = logging.getLogger("fixcon.poller")
 
 KST = timezone(timedelta(hours=9), "Asia/Seoul")
+
+# 0.8.7: 자동 창 조회에서 '직전 처리와 같은 주문'을 건너뛰기 위한 서명 캐시 상한
+SIG_CACHE_MAX = 2000
+# 서명 계산용 고정 기준 시각(order_date 가 비어 있을 때 ordered_at 이 매 틱 달라지지 않게)
+_SIG_FALLBACK_AT = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def order_signature(payload: dict[str, Any], store_id: str = "FIXCON_CAFE24") -> str | None:
+    """카페24 주문 payload → fc_orders/fc_order_items 에 반영되는 정규화 내용 전체의 서명.
+
+    parse_cafe24_order 결과(주문 필드 + 품목 필드 + raw)를 정렬 JSON 으로 직렬화한다.
+    이 값이 직전 성공 처리 서명과 같으면 DB 를 다시 쓰지 않아도 되는 주문이다.
+    """
+    if not isinstance(payload, dict):
+        return None
+    parsed = parse_cafe24_order(payload, store_id, fallback_at=_SIG_FALLBACK_AT)
+    if parsed is None:
+        return None
+    return json.dumps(parsed, sort_keys=True, default=str, ensure_ascii=False)
 
 
 class Cafe24Poller:
@@ -43,8 +72,24 @@ class Cafe24Poller:
         self.last_error: str = ""
         self._last_active_recheck: datetime | None = None
         self.active_recheck_summary: dict[str, Any] = {}
+        # 0.8.7: 마지막 성공 처리한 카페24 주문 서명(order_id → 서명) · LRU 상한
+        self._sig_cache: OrderedDict[str, str] = OrderedDict()
+        self._sig_cache_max = SIG_CACHE_MAX
         # 테스트에서 sleep을 건너뛰기 위한 훅
         self._initial_delay_sec = float(getattr(settings, "worker_initial_delay_sec", 20))
+
+    # ------------------------------------------------------------ 서명 캐시
+    def _cache_put(self, order_id: str, sig: str | None) -> None:
+        if not order_id or sig is None:
+            return
+        self._sig_cache[order_id] = sig
+        self._sig_cache.move_to_end(order_id)
+        limit = max(1, int(self._sig_cache_max or SIG_CACHE_MAX))
+        while len(self._sig_cache) > limit:
+            self._sig_cache.popitem(last=False)
+
+    def _cache_drop(self, order_id: str) -> None:
+        self._sig_cache.pop(str(order_id), None)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -85,9 +130,14 @@ class Cafe24Poller:
     async def poll_once(self, *, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now(timezone.utc)
         applied_total = 0
+        skipped_total = 0
+        deduped_total = 0
         errors = 0
+        windows: dict[str, Any] = {}
+        # 0.8.7: 같은 틱의 창들(order_date → pay_date → cancel_complete_date) 사이 order_id 중복 제거
+        seen: set[str] = set()
 
-        # 1) 웹훅으로 요청된 주문 즉시 재조회
+        # 1) 웹훅으로 요청된 주문 즉시 재조회 (캐시를 거치지 않는다)
         queued = list(self._refresh_ids)
         self._refresh_ids.clear()
         for oid in queued:
@@ -100,27 +150,51 @@ class Cafe24Poller:
 
         # 2) 주문일 창
         try:
-            applied_total += await self._poll_window(
-                now=now, date_type="order_date", lookback_min=self.settings.cafe24.poll_lookback_min
+            st = await self._poll_window(
+                now=now, date_type="order_date", lookback_min=self.settings.cafe24.poll_lookback_min, seen=seen
             )
+            applied_total += st["applied"]
+            skipped_total += st["skipped"]
+            deduped_total += st["deduped"]
+            windows["order_date"] = st
         except Exception as exc:
             errors += 1
             self.last_error = str(exc)
             log.exception("order_date poll failed")
 
+        # 2-2) 입금일 창 (0.8.7) — 주문일 창 밖에서 뒤늦게 입금된 주문을 즉시 반영
+        pay_min = int(getattr(self.settings.cafe24, "pay_lookback_min", 0) or 0)
+        if pay_min > 0:
+            try:
+                st = await self._poll_window(
+                    now=now, date_type="pay_date", lookback_min=pay_min, seen=seen
+                )
+                applied_total += st["applied"]
+                skipped_total += st["skipped"]
+                deduped_total += st["deduped"]
+                windows["pay_date"] = st
+            except Exception as exc:
+                errors += 1
+                self.last_error = str(exc)
+                log.exception("pay_date poll failed")
+
         # 3) 취소완료일 창
         cancel_min = int(self.settings.cafe24.cancel_lookback_min or 0)
         if cancel_min > 0:
             try:
-                applied_total += await self._poll_window(
-                    now=now, date_type="cancel_complete_date", lookback_min=cancel_min
+                st = await self._poll_window(
+                    now=now, date_type="cancel_complete_date", lookback_min=cancel_min, seen=seen
                 )
+                applied_total += st["applied"]
+                skipped_total += st["skipped"]
+                deduped_total += st["deduped"]
+                windows["cancel_complete_date"] = st
             except Exception as exc:
                 errors += 1
                 self.last_error = str(exc)
                 log.exception("cancel_complete_date poll failed")
 
-        # 4) 활성 주문 카페24 최신 상태 재조회 → 자동 마감
+        # 4) 활성 주문 카페24 최신 상태 재조회 → 자동 마감 (캐시를 거치지 않는다)
         recheck: dict[str, Any] = {}
         try:
             recheck = await self.recheck_active(now=now)
@@ -135,6 +209,9 @@ class Cafe24Poller:
             "applied": applied_total,
             "errors": errors,
             "refreshed": len(queued),
+            "skipped_unchanged": skipped_total,
+            "deduped": deduped_total,
+            "windows": windows,
             "ledger": dict(self.ledger.last_summary or {}),
             "recheck": recheck,
             "at": now.isoformat(),
@@ -149,7 +226,15 @@ class Cafe24Poller:
             )
         return self.last_result
 
-    async def _poll_window(self, *, now: datetime, date_type: str, lookback_min: int) -> int:
+    async def _poll_window(
+        self,
+        *,
+        now: datetime,
+        date_type: str,
+        lookback_min: int,
+        seen: set[str] | None = None,
+        use_cache: bool = True,
+    ) -> dict[str, Any]:
         start = now - timedelta(minutes=lookback_min)
         orders: list[dict[str, Any]] = []
         offset = 0
@@ -159,18 +244,36 @@ class Cafe24Poller:
             if len(page) < 100:
                 break
             offset += 100
-        applied = 0
+        stats: dict[str, Any] = {
+            "fetched": len(orders), "applied": 0, "skipped": 0, "deduped": 0,
+        }
+        store_id = self.settings.cafe24.store_id
         for order in orders:
             order_id = str(order.get("order_id") or "")
             if not order_id:
                 continue
+            if seen is not None:
+                if order_id in seen:
+                    stats["deduped"] += 1
+                    continue
+                seen.add(order_id)
             payload = order
             if not (order.get("items") or order.get("order_items")):
                 payload = await self.client.get_order(order_id)
+            sig = order_signature(payload, store_id)
+            if use_cache and sig is not None and self._sig_cache.get(order_id) == sig:
+                # 직전 성공 처리와 완전히 같은 주문 → DB 쓰기·sync_logs 생략
+                stats["skipped"] += 1
+                self._sig_cache.move_to_end(order_id)
+                continue
             res = await self.ledger.ingest_order_payload(payload, now=now)
-            if res.get("applied"):
-                applied += 1
-        return applied
+            if res and res.get("applied"):
+                stats["applied"] += 1
+                self._cache_put(order_id, sig)
+            else:
+                # 처리 실패(ok=False)는 캐시에 저장하지 않는다
+                self._cache_drop(order_id)
+        return stats
 
     async def recheck_active(
         self,
@@ -264,10 +367,16 @@ class Cafe24Poller:
             "partial_canceled": 0, "cancel_unacked": 0,
             "active": 0, "errors": 0, "candidates": len(order_ids),
         }
+        store_id = self.settings.cafe24.store_id
         for oid in order_ids:
             try:
                 payload = await self.client.get_order(str(oid))
                 res = await self.ledger.ingest_order_payload(payload, now=now)
+                # 재조회는 캐시를 거치지 않고 항상 반영한다. 성공 시 서명만 갱신한다.
+                if res and res.get("applied"):
+                    self._cache_put(str(oid), order_signature(payload, store_id))
+                else:
+                    self._cache_drop(str(oid))
                 summary["checked"] += 1
                 if res.get("applied"):
                     summary["applied"] += 1
@@ -284,6 +393,7 @@ class Cafe24Poller:
                     summary["cancel_unacked"] += 1
             except Exception as exc:
                 summary["errors"] += 1
+                self._cache_drop(str(oid))
                 log.warning("active recheck %s failed: %s", oid, exc)
         self._last_active_recheck = now
         self.active_recheck_summary = summary
@@ -302,11 +412,31 @@ class Cafe24Poller:
     async def refresh_order(self, order_id: str, *, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now(timezone.utc)
         payload = await self.client.get_order(order_id)
-        return await self.ledger.ingest_order_payload(payload, now=now)
+        res = await self.ledger.ingest_order_payload(payload, now=now)
+        # 수동·웹훅 재조회는 서명 캐시를 거치지 않고 항상 최신을 반영한다(성공 시 서명만 갱신).
+        if res and res.get("applied"):
+            self._cache_put(str(order_id), order_signature(payload, self.settings.cafe24.store_id))
+        else:
+            self._cache_drop(str(order_id))
+        return res
 
     async def refresh_recent(self, *, minutes: int = 180, now: datetime | None = None) -> dict[str, Any]:
-        """최근 창 즉시 재조회(웹 '주문 새로고침' 버튼)."""
+        """최근 창 즉시 재조회(웹 '주문 새로고침' 버튼). 서명 캐시를 거치지 않고 항상 반영한다."""
         now = now or datetime.now(timezone.utc)
-        applied = await self._poll_window(now=now, date_type="order_date", lookback_min=minutes)
+        seen: set[str] = set()
+        windows: dict[str, Any] = {}
+        applied = 0
+        st = await self._poll_window(
+            now=now, date_type="order_date", lookback_min=minutes, seen=seen, use_cache=False
+        )
+        applied += st["applied"]
+        windows["order_date"] = st
+        pay_min = int(getattr(self.settings.cafe24, "pay_lookback_min", 0) or 0)
+        if pay_min > 0:
+            st2 = await self._poll_window(
+                now=now, date_type="pay_date", lookback_min=minutes, seen=seen, use_cache=False
+            )
+            applied += st2["applied"]
+            windows["pay_date"] = st2
         recheck = await self.recheck_active(now=now, force=True, limit=100)
-        return {"ok": True, "applied": applied, "minutes": minutes, "recheck": recheck}
+        return {"ok": True, "applied": applied, "minutes": minutes, "windows": windows, "recheck": recheck}

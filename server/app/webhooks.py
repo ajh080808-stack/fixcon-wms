@@ -66,7 +66,7 @@ async def health(request: Request) -> JSONResponse:
         "db_ok": db_ok,
         "last_poll": (
             {"at": poller.last_poll.isoformat(), "result": poller.last_result, "error": poller.last_error,
-             "count": poller.poll_count}
+             "count": poller.poll_count, "sig_cache": len(getattr(poller, "_sig_cache", {}) or {})}
             if poller is not None and poller.last_poll else None
         ),
         "outbox": (
@@ -80,6 +80,8 @@ async def health(request: Request) -> JSONResponse:
                 "store_id": settings.cafe24.store_id,
                 "mall_id": settings.cafe24.mall_id,
                 "poll_interval_sec": settings.cafe24.poll_interval_sec,
+                "poll_lookback_min": settings.cafe24.poll_lookback_min,
+                "pay_lookback_min": settings.cafe24.pay_lookback_min,
                 "redirect_uri": settings.cafe24.redirect_uri,
                 "token_loaded": bool(getattr(st, "cafe24_token", None)),
             }

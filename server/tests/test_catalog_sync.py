@@ -688,7 +688,7 @@ async def test_health_exposes_catalog_sync():
             r = await ac.get("/health")
             assert r.status_code == 200
             body = r.json()
-            assert body["version"] == "0.8.6"
+            assert body["version"] == "0.8.7"
             assert "catalog-sync" not in body["workers_started"]   # 자동 주기 OFF → task 없음
             assert app.state.catalog_sync is not None             # 수동 버튼(POST /wms/catalog/sync)용 인스턴스는 있음
             cs = body["catalog_sync"]
